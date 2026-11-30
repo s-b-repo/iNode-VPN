@@ -7,7 +7,7 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    - cron: '14 5 * * *'
+    - cron: '14 5 * * 0'
 
 permissions:
   security-events: write
@@ -15,8 +15,16 @@ permissions:
   actions: read
 
 jobs:
-  codeql:
+  # Interpreted languages must use build_mode: none.
+  codeql-python:
     uses: s-b-repo/ci-automation/.github/workflows/_reuse-codeql.yml@main
     with:
-      language: python,c-cpp
+      language: python
+      build_mode: none
+
+  # Compiled languages need a build pass.
+  codeql-cpp:
+    uses: s-b-repo/ci-automation/.github/workflows/_reuse-codeql.yml@main
+    with:
+      language: c-cpp
       build_mode: autobuild
