@@ -64,7 +64,7 @@ jobs:
   # ── C++ build + smoke test (macOS) ────────────────────────────────────
   build-macos:
     needs: test-python
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
