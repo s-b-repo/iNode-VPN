@@ -55,7 +55,7 @@ jobs:
           ls -lh "${PKG}.tar.gz"
 
       - name: Upload Linux release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: iNodeClient-Qt-linux-x86_64-*.tar.gz
           fail_on_unmatched_files: false
@@ -120,7 +120,7 @@ jobs:
           ls -lh "$DMG"
 
       - name: Upload macOS release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: iNodeClient-Qt-macOS-*.dmg
           fail_on_unmatched_files: false
