@@ -3,6 +3,7 @@
 #include "core/CredentialStore.h"
 #include "core/Logger.h"
 #include "core/NetUtil.h"
+#include "core/Privilege.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -44,29 +45,16 @@ static QString helperPath() {
 
 static bool buildHelperInvocation(const QStringList& args,
                                   QString* launcher, QStringList* full) {
-    const QString helper = helperPath();
-
     // Pick the privilege launcher the same way the SSL VPN path does: run the
     // helper directly when already root, else pkexec, else non-interactive sudo
     // (`-n` so a missing TTY fails fast instead of hanging the GUI forever).
-    if (geteuid() == 0) {
-        *launcher = helper;
-        *full = args;
-        return true;
-    }
-    if (const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
-            !pkexec.isEmpty()) {
-        *launcher = pkexec;
-        *full = QStringList{} << helper << args;
-        return true;
-    }
-    if (const QString sudo = QStandardPaths::findExecutable(QStringLiteral("sudo"));
-            !sudo.isEmpty()) {
-        *launcher = sudo;
-        *full = QStringList{} << QStringLiteral("-n") << helper << args;
-        return true;
-    }
-    return false;
+    // See core/Privilege.h.
+    Escalation primary;
+    if (!buildEscalations(helperPath(), args, QStringList{}, &primary, nullptr))
+        return false;
+    *launcher = primary.launcher;
+    *full    = primary.args;
+    return true;
 }
 
 void L2tpIpsecProtocol::runHelperAsync(const QStringList& args,

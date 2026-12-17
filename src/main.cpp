@@ -154,7 +154,7 @@ static void selectHeadlessPlatformIfNeeded(int argc, char** argv) {
 }
 
 #ifndef INODE_VERSION
-#define INODE_VERSION "0.4.0"
+#define INODE_VERSION "0.5.0"
 #endif
 
 int main(int argc, char** argv) {

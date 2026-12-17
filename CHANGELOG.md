@@ -3,6 +3,24 @@
 All notable changes to the iNode Client (Qt edition) are documented here.
 This project loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.5.0] — 2026-12-17
+
+### Fixed
+- **`could not gain privileges` (exit 127) is no longer a dead end.** The SSL
+  VPN path used `pkexec` only, so an unanswered or refused polkit prompt ended
+  the attempt — even on a machine where the helper was already allow-listed for
+  passwordless sudo. It now builds both escalations (`core/Privilege.h`), logs
+  `Answer the system password prompt (polkit)…` while waiting, and retries once
+  through `sudo -n` when pkexec is refused or fails to start. Same treatment for
+  `inode-l2tp-helper` and `inode-dot1x-helper`.
+- **The log said nothing while the polkit dialog was up**, which read as a hang:
+  a connect could stall for minutes before `Not authorized` appeared.
+
+### Added
+- `src/core/Privilege.{h,cpp}`: one place that decides how a root helper is
+  launched (direct when root, else `pkexec`, else `sudo -n`), replacing four
+  copies of that logic and shared by the SSL VPN, L2TP/IPSec and 802.1X paths.
+
 ## [0.4.0] — 2026-12-17
 
 Docs, code-quality, automated-install and bug-handling pass. No wire-protocol

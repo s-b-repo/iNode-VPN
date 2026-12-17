@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(iNodeClient-Qt VERSION 0.4.0 LANGUAGES CXX)
+project(iNodeClient-Qt VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -57,6 +57,8 @@ set(INODE_SOURCES
     src/core/Logger.h
     src/core/NetUtil.cpp
     src/core/NetUtil.h
+    src/core/Privilege.cpp
+    src/core/Privilege.h
     src/core/Profile.cpp
     src/core/Profile.h
     src/core/ProfileStore.cpp

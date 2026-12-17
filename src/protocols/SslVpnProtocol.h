@@ -1,11 +1,14 @@
 #pragma once
 
 #include "core/Profile.h"
+#include "core/Privilege.h"
 #include "core/Protocol.h"
 
 #include <QUuid>
+#include <QProcessEnvironment>
 
 class QProcess;
+class QProcessEnvironment;
 class QTimer;
 
 namespace inode {
@@ -55,11 +58,16 @@ private:
     void onFinished(int exitCode, int exitStatus);
     void pollStats();
 
-    // Build the [launcher, args] pair that runs the helper, prepending pkexec
-    // (or sudo) unless we are already root. Returns false if no escalation
-    // path exists when one is needed.
+    // (Re)start the escalated helper process and stream the stored password on
+    // its stdin (never argv/ps). Returns false when the process could not even
+    // be started — helper missing or not executable.
+    bool startHelper(const Escalation& esc);
+
+    // Build the escalation command lines for `helperArgs` (see
+    // core/Privilege.h): pkexec as primary, passwordless sudo as fallback.
+    // Either out-parameter may be null. false = no escalation path exists.
     bool buildHelperInvocation(const QStringList& helperArgs,
-                               QString* launcher, QStringList* full,
+                               Escalation* primary, Escalation* fallback,
                                const QStringList& preserveEnv = {}) const;
     // Ask the helper to tear the tunnel down (SIGINTs the root backend).
     // Detached: disconnect()/shutdown must never block the GUI for the
@@ -77,8 +85,13 @@ private:
     QTimer*   m_statsTimer = nullptr;
     QString   m_connName;        // svpn-<id8>; also the helper pidfile key
     QString   m_iface;           // TUN device the backend reports
-    QString   m_password;        // held only until streamed to the helper
+    QString   m_password;        // held until streamed, or until a retry reuses it
     QString   m_lastError;       // last "[x] ..." line from the backend
+    Escalation m_fallbackEsc;    // no-polkit path (sudo -n), used only on refusal
+    QProcessEnvironment m_procEnv;   // SPA env, re-applied to a retry's process
+    bool      m_fallbackValid    = false;
+    bool      m_escalationRetried = false;   // one automatic retry per connect
+    bool      m_startFailed      = false;
     bool      m_userDisconnect = false;
 };
 

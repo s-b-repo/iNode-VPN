@@ -172,7 +172,7 @@ Sanity checks (all work without a display):
 ```bash
 ./deploy.sh --self-test                              # all of the below in one go
 ./bin/iNodeClient-Qt --doctor                        # environment report
-./bin/iNodeClient-Qt --version                       # prints 0.4.0
+./bin/iNodeClient-Qt --version                       # prints 0.5.0
 PYTHONPATH=backends python3 -m h3csvpn --help        # backend module loads
 ./svpn-connect.sh --auth-only <gw>:<port> <user> <domain>   # auth-only test
 ```

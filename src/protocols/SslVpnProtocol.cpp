@@ -3,6 +3,7 @@
 #include "core/CredentialStore.h"
 #include "core/Logger.h"
 #include "core/NetUtil.h"
+#include "core/Privilege.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -65,37 +66,13 @@ QString SslVpnProtocol::helperPath() {
 }
 
 bool SslVpnProtocol::buildHelperInvocation(const QStringList& helperArgs,
-                                           QString* launcher, QStringList* full,
+                                           Escalation* primary, Escalation* fallback,
                                            const QStringList& preserveEnv) const {
-    const QString helper = helperPath();
-    if (geteuid() == 0) {
-        *launcher = helper;
-        *full = helperArgs;
-        return true;
-    }
     // pkexec/sudo strip the caller's environment by default. The SDP/SPA
     // variables (H3C_SPA_*) are set on this process via QProcessEnvironment
     // and read by the backend after the helper execs it — without explicit
     // preservation they silently vanish and the knock never happens.
-    const QString preserve = preserveEnv.isEmpty()
-        ? QString()
-        : QStringLiteral("--preserve-env=") + preserveEnv.join(QLatin1Char(','));
-    const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
-    if (!pkexec.isEmpty()) {
-        *launcher = pkexec;
-        *full = QStringList{} << helper << helperArgs;
-        if (!preserve.isEmpty()) full->prepend(preserve);
-        return true;
-    }
-    const QString sudo = QStandardPaths::findExecutable(QStringLiteral("sudo"));
-    if (!sudo.isEmpty()) {
-        *launcher = sudo;
-        *full = QStringList{} << QStringLiteral("-n");
-        if (!preserve.isEmpty()) *full << preserve;
-        *full << helper << helperArgs;
-        return true;
-    }
-    return false;
+    return buildEscalations(helperPath(), helperArgs, preserveEnv, primary, fallback);
 }
 
 void SslVpnProtocol::connectWith(const Profile& profile) {
@@ -220,14 +197,13 @@ void SslVpnProtocol::connectWith(const Profile& profile) {
                << QStringLiteral("--");
     helperArgs += py;
 
-    QString launcher;
-    QStringList full;
     const QStringList spaPreserve = profile.sslvpnSpaKey.isEmpty()
         ? QStringList{}
         : QStringList{QStringLiteral("H3C_SPA_KEY"),
                       QStringLiteral("H3C_SPA_AID"),
                       QStringLiteral("H3C_SPA_PORTS")};
-    if (!buildHelperInvocation(helperArgs, &launcher, &full, spaPreserve)) {
+    Escalation primary, fallback;
+    if (!buildHelperInvocation(helperArgs, &primary, &fallback, spaPreserve)) {
         emit errorOccurred(tr(
             "Need root to create the VPN tunnel device, but neither pkexec nor "
             "sudo is available. Install polkit, or run the client as root."));
@@ -236,40 +212,63 @@ void SslVpnProtocol::connectWith(const Profile& profile) {
         return;
     }
 
+    // Keep the no-polkit path around: a refused polkit prompt is by far the
+    // most common escalation failure and must not take the tunnel down with it
+    // (see onFinished / docs/TROUBLESHOOTING.md §4).
+    m_fallbackEsc     = fallback;
+    m_fallbackValid   = !fallback.isEmpty();
+    m_escalationRetried = false;
+    m_procEnv         = procEnv;
+
     Logger::instance().info(
         tr("SSL VPN: connecting to %1 as %2").arg(gateway, profile.username));
+    if (primary.launcher.endsWith(QStringLiteral("pkexec")))
+        // A system password prompt appears behind this window while it waits.
+        // It is easy to miss, and the tunnel simply fails if it is never
+        // answered = say so instead of leaving the user watching a spinner.
+        Logger::instance().info(
+            tr("Answer the system password prompt (polkit) to run the tunnel as root."));
 
+    if (!startHelper(primary)) {
+        // Primary escalation could not even be executed (pkexec missing or
+        // broken). Try the no-polkit path before declaring failure.
+        if (m_fallbackValid && startHelper(fallback)) return;
+        m_password.clear();
+        emit errorOccurred(tr("Could not launch the SSL VPN helper."));
+        setState(ConnectionState::Failed);
+    }
+}
+
+bool SslVpnProtocol::startHelper(const Escalation& esc) {
+    if (esc.isEmpty()) return false;
     if (m_proc) {
         QObject::disconnect(m_proc, nullptr, this, nullptr);
         if (m_proc->state() != QProcess::NotRunning) m_proc->kill();
         m_proc->deleteLater();
         m_proc = nullptr;
     }
+    m_startFailed = false;
     m_proc = new QProcess(this);
-    if (!procEnv.isEmpty())
-        m_proc->setProcessEnvironment(procEnv);
+    if (!m_procEnv.isEmpty())
+        m_proc->setProcessEnvironment(m_procEnv);
     m_proc->setProcessChannelMode(QProcess::MergedChannels);
     connect(m_proc, &QProcess::readyRead, this, &SslVpnProtocol::onReadyRead);
     connect(m_proc, &QProcess::finished, this, &SslVpnProtocol::onFinished);
     connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart) {
-            emit errorOccurred(tr("Could not launch the SSL VPN helper."));
-            m_password.clear();
-            setState(ConnectionState::Failed);
-        }
+        if (e == QProcess::FailedToStart) m_startFailed = true;
     });
 
     setState(ConnectionState::Connecting);
-    m_proc->start(launcher, full);
+    m_proc->start(esc.launcher, esc.args);
 
     // Stream the password to the helper's stdin so it never lands in argv/ps.
     // QProcess buffers writes made before the process is up and flushes them
-    // on start; a FailedToStart is reported via errorOccurred above, so no
-    // blocking waitForStarted() is needed here.
+    // on start. The password is kept until finished() decides whether a retry
+    // still needs it, so it cannot be cleared the moment the bytes are written.
     m_proc->write(m_password.toUtf8());
     m_proc->write("\n");
     m_proc->closeWriteChannel();
-    m_password.clear();
+    return m_proc->state() != QProcess::NotRunning && !m_startFailed;
 }
 
 void SslVpnProtocol::onReadyRead() {
@@ -334,13 +333,38 @@ void SslVpnProtocol::pollStats() {
 
 void SslVpnProtocol::onFinished(int exitCode, int /*exitStatus*/) {
     emit logLine(tr("SSL VPN backend exited with code %1").arg(exitCode));
-    m_password.clear();
     m_statsTimer->stop();
 
     if (m_userDisconnect || exitCode == 0) {
+        m_password.clear();
         setState(ConnectionState::Disconnected);
         return;
     }
+
+    // Privilege escalation refused (126 = found but not usable, 127 = pkexec
+    // denied, helper missing, sudo denied). The tunnel never started, so
+    // retry once through the other escalation path instead of reporting a
+    // permanent failure: a desktop whose polkit prompt goes unanswered still
+    // has a working VPN once the helper is allow-listed for passwordless sudo
+    // (docs/TROUBLESHOOTING.md §4). Only attempts that never reached the
+    // backend qualify — a backend refusal carries its own "[x]" diagnostic in
+    // m_lastError and must never be retried.
+    if (!m_escalationRetried && m_fallbackValid && m_lastError.isEmpty()
+        && (exitCode == 126 || exitCode == 127)) {
+        m_escalationRetried = true;
+        Logger::instance().warn(
+            tr("privilege escalation via the primary path failed — retrying without polkit"));
+        if (startHelper(m_fallbackEsc)) {
+            m_password.clear();
+            return;
+        }
+        m_password.clear();
+        emit errorOccurred(tr("SSL VPN: neither pkexec nor sudo could be used to gain privileges."));
+        setState(ConnectionState::Failed);
+        return;
+    }
+
+    m_password.clear();
 
     // Non-zero, not user-initiated: report the most specific reason we have.
     QString reason = m_lastError;
@@ -353,8 +377,14 @@ void SslVpnProtocol::onFinished(int exitCode, int /*exitStatus*/) {
             case 5:   reason = tr("connection lost (gateway closed the tunnel "
                                    "or no heartbeat response)"); break;
             case 126:
-            case 127: reason = tr("could not gain privileges "
-                                  "(pkexec/sudo denied or no polkit agent running)"); break;
+            case 127:
+                reason = m_escalationRetried
+                    ? tr("could not gain privileges = the polkit prompt was not answered, and the "
+                         "helper is not allow-listed for passwordless sudo either "
+                         "(see docs/TROUBLESHOOTING.md, Privileged helpers & polkit)")
+                    : tr("could not gain privileges "
+                         "(pkexec/sudo denied or no polkit agent running)");
+                break;
             default:  reason = tr("backend exited with code %1").arg(exitCode); break;
         }
     }
@@ -366,10 +396,13 @@ void SslVpnProtocol::requestStopDetached() {
     if (m_connName.isEmpty()) return;
     QStringList helperArgs;
     helperArgs << QStringLiteral("stop") << QStringLiteral("--name") << m_connName;
-    QString launcher;
-    QStringList full;
-    if (!buildHelperInvocation(helperArgs, &launcher, &full)) return;
-    QProcess::startDetached(launcher, full);
+    Escalation primary, fallback;
+    if (!buildHelperInvocation(helperArgs, &primary, &fallback)) return;
+    // startDetached only reports whether the launcher itself could run: pkexec
+    // denial happens after that (the dialog), so bail out on False and try the
+    // no-polkit path = otherwise the root backend would keep running.
+    if (QProcess::startDetached(primary.launcher, primary.args)) return;
+    if (!fallback.isEmpty()) QProcess::startDetached(fallback.launcher, fallback.args);
 }
 
 void SslVpnProtocol::disconnect() {

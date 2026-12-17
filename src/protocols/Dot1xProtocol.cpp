@@ -4,6 +4,7 @@
 #include "core/IpConfigurator.h"
 #include "core/Logger.h"
 #include "core/NetUtil.h"
+#include "core/Privilege.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -128,28 +129,22 @@ void Dot1xProtocol::connectWith(const Profile& profile) {
             args << profile.dot1xExtraArgs.split(QLatin1Char(' '), Qt::SkipEmptyParts);
     }
 
-    QString launcher;
-    QStringList finalArgs;
     // Route through the helper: it strips the --stdin-password marker, reads
     // the password from stdin (never argv/ps) and execs the supplicant with
     // -p <pw>. Launching the supplicant directly here would fail twice over:
     // minieap/mentohust reject --stdin-password, and pkexec would not match
-    // the policy's allow-listed exec path.
+    // the policy's allow-listed exec path. The privilege policy itself lives
+    // in core/Privilege.h (root = direct, else pkexec, else passwordless sudo).
+    Escalation esc;
     const QString helper = dot1xHelperPath();
-    if (geteuid() == 0) {
-        launcher = helper;
-        finalArgs << QStringLiteral("--stdin-password") << args;
-    } else {
-        const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
-        if (pkexec.isEmpty()) {
-            emit errorOccurred(tr(
-                "pkexec is required to run the 802.1X supplicant with elevated "
-                "privileges. Install polkit, or run the client as root."));
-            setState(ConnectionState::Failed);
-            return;
-        }
-        launcher = pkexec;
-        finalArgs << helper << QStringLiteral("--stdin-password") << args;
+    if (!buildEscalations(helper,
+                          QStringList{} << QStringLiteral("--stdin-password") << args,
+                          QStringList{}, &esc, nullptr)) {
+        emit errorOccurred(tr(
+            "pkexec or sudo is required to run the 802.1X supplicant with elevated "
+            "privileges. Install polkit, or run the client as root."));
+        setState(ConnectionState::Failed);
+        return;
     }
 
     // A missing helper would surface as a bare FailedToStart ("Process
@@ -167,7 +162,7 @@ void Dot1xProtocol::connectWith(const Profile& profile) {
     Logger::instance().info(
         tr("802.1X: launching %1 on %2 as %3").arg(bin, profile.iface, profile.username));
 
-    startProcess(launcher, finalArgs, m_password.toUtf8());
+    startProcess(esc.launcher, esc.args, m_password.toUtf8());
     m_password.clear();
 }
 

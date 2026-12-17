@@ -309,6 +309,26 @@ sudo visudo -cf /etc/sudoers.d/inode-svpn-helper
 
 (Portable mode: use the repo path `<repo>/scripts/inode-svpn-helper`.)
 
+### The tunnel never connects and the log shows a long pause, then `Not authorized`
+`pkexec` raised a system password dialog (it appears **behind the client window**,
+which is why a connect can look like it just hangs) and it was never answered,
+so polkit refused the escalation and the helper exited 127. The client now logs
+`Answer the system password prompt (polkit)…` before it waits, so you know what
+is going on. Answer the prompt with your **login password**.
+
+If a prompt that nobody can see is a nuisance, remove it entirely: allow only
+this helper, nothing else (the client retries automatically through it the
+moment the polkit prompt is refused):
+
+```bash
+echo "$(id -un) ALL=(root) NOPASSWD: /usr/libexec/iNodeClient-Qt/inode-svpn-helper *" \
+  | sudo tee /etc/sudoers.d/inode-svpn-helper
+sudo chmod 440 /etc/sudoers.d/inode-svpn-helper
+sudo visudo -cf /etc/sudoers.d/inode-svpn-helper
+```
+
+(Portable mode: use the repo path `<repo>/scripts/inode-svpn-helper`.)
+
 ### `[MISSING] polkit action org.inode.ClientQt.*` in `--doctor`
 Portable mode (expected — pkexec still works, prompting generically), or a
 system install whose policy did not reach `/usr/share/polkit-1/actions`.
