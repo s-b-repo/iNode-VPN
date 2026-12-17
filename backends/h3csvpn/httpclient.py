@@ -13,7 +13,7 @@ classification.  It is deliberately small and readable.
 from __future__ import annotations
 
 import socket
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from . import constants as C
 
@@ -178,6 +178,15 @@ class Connection:
 
     # -- response parsing --------------------------------------------------
     def _read_response(self) -> Response:
+        resp = self._read_response_once()
+        # Interim 1xx responses (100 Continue, 103 Early Hints) carry no body
+        # and are followed by the real response on the same connection —
+        # surface only the final one, or callers misread 100 as the answer.
+        while 100 <= resp.status < 200 and resp.status != 101:
+            resp = self._read_response_once()
+        return resp
+
+    def _read_response_once(self) -> Response:
         head = self._read_until(b"\r\n\r\n").decode("latin-1", "replace")
         status_line, _, rest = head.partition("\r\n")
         parts = status_line.split(" ", 2)
@@ -209,18 +218,18 @@ class Connection:
                         f"response {tmp.status} has no Content-Length and is not "
                         "chunked (keep-alive framing impossible)")
             else:
-                try:
-                    cl_int = int(cl)
-                except ValueError:
+                # Duplicate Content-Length fields must agree; conflicting
+                # values make keep-alive framing ambiguous.
+                all_cl = {v.strip() for v in tmp.headers_all("Content-Length")}
+                if len(all_cl) > 1:
+                    raise HTTPError(
+                        f"conflicting Content-Length headers: {sorted(all_cl)!r}")
+                # ASCII digits only (leading zeros are legal); this rejects
+                # negatives — which would slice the buffer with negative
+                # indices and desync the stream — and any non-integer junk.
+                if not (cl.isascii() and cl.isdigit()):
                     raise HTTPError(f"bad Content-Length: {cl!r}")
-                if str(cl_int) != cl:
-                    raise HTTPError(f"non-integer Content-Length: {cl!r}")
-                if cl_int < 0:
-                    # A negative length would slice the buffer with negative
-                    # indices and desync the stream (verified against Qt-free
-                    # repro: body=b'HEL', 5 stale bytes left in the buffer).
-                    raise HTTPError(f"negative Content-Length: {cl!r}")
-                body = self._read_exact(cl_int)
+                body = self._read_exact(int(cl))
         tmp.body = body
         return tmp
 
@@ -236,7 +245,7 @@ class Connection:
             try:
                 size = int(token, 16)
             except ValueError:
-                raise HTTPError(f"bad chunk size: {size_line!r}")
+                raise HTTPError(f"bad chunk size: {size_line!r}") from None
             if size == 0:
                 # drain optional trailer header lines up to the terminating CRLF.
                 # Cap the number of trailer lines to prevent DoS from a malicious

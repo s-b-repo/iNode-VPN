@@ -40,6 +40,13 @@ class FrameDecoder:
 
     def feed(self, data: bytes) -> list[tuple[int, int, bytes]]:
         self._buf += data
+        # A single frame is at most FRAME_HEADER_LEN + 65535 bytes, so an
+        # incomplete-frame buffer larger than the cap can only be a stalled or
+        # garbage stream; fail instead of growing without bound (finding C2).
+        if len(self._buf) > C.MAX_FRAME_BUFFER:
+            raise ValueError(
+                f"tunnel frame buffer exceeds cap {C.MAX_FRAME_BUFFER} bytes "
+                "(stalled or non-frame stream from gateway)")
         out: list[tuple[int, int, bytes]] = []
         while len(self._buf) >= C.FRAME_HEADER_LEN:
             ftype, subtype, length = struct.unpack_from(">BBH", self._buf, 0)
@@ -311,7 +318,8 @@ class Tunnel:
         keep: list[tuple[int, int, bytes]] = []
         found: Optional[NetworkConfig] = None
         for fr in self._early:
-            if found is None and fr[0] == C.FRAME_NETCONFIG and fr[1] == C.NETCONFIG_SUB_UPDATE:
+            if (found is None and fr[0] == C.FRAME_NETCONFIG
+                    and fr[1] == C.NETCONFIG_SUB_UPDATE):
                 found = parse_netconfig(fr[2])
             else:
                 keep.append(fr)
@@ -321,7 +329,8 @@ class Tunnel:
         # 2) read until a netconfig frame appears
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            r, _, _ = select.select([self.sock], [], [], max(0.0, deadline - time.monotonic()))
+            r, _, _ = select.select(
+                [self.sock], [], [], max(0.0, deadline - time.monotonic()))
             if not r:
                 continue
             data = self.sock.recv(C.BIG_BUF_SIZE)

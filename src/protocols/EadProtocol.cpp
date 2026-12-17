@@ -242,6 +242,25 @@ void EadProtocol::onDatagram() {
             Logger::instance().warn(QStringLiteral("EAD: bad packet head id"));
             continue;
         }
+        // Verify the keyed-MD5 seal before acting on the opcode: without
+        // this, any LAN host can spoof a SEC_CHCK_SUCCESS (or FAIL) packet
+        // and drive our state machine. The seal covers the first
+        // usPktHeadLen bytes with the checksum field zeroed, plus the seed.
+        const quint16 headLen = qFromBigEndian<quint16>(p + 4);
+        if (headLen < HEADER_LEN || headLen > data.size()) {
+            Logger::instance().warn(QStringLiteral("EAD: bad packet length"));
+            continue;
+        }
+        {
+            QByteArray forHash = data.left(headLen);
+            forHash.replace(6, 16, QByteArray(16, '\0'));
+            forHash.append(SEC_SEED, int(sizeof(SEC_SEED) - 1));
+            const QByteArray expect = md5(forHash);
+            if (expect != data.mid(6, 16)) {
+                Logger::instance().warn(QStringLiteral("EAD: checksum mismatch — dropping packet"));
+                continue;
+            }
+        }
         const quint16 opcode = qFromBigEndian<quint16>(p + 26);
         if (m_retry) m_retry->stop();
         m_retries = 0;

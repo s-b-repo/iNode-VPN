@@ -19,6 +19,7 @@ WlanProtocol::WlanProtocol(QObject* parent) : IProtocol(parent) {
 WlanProtocol::~WlanProtocol() = default;
 
 void WlanProtocol::connectWith(const Profile& profile) {
+    m_cancelled = false;
     m_iface = profile.iface;
     m_ssid  = profile.wlanSsid;
 
@@ -53,6 +54,7 @@ void WlanProtocol::associate(const Profile& profile) {
     if (profile.wlanHiddenSsid) { args << QStringLiteral("hidden") << QStringLiteral("yes"); }
 
     auto* p = new QProcess(this);
+    m_assoc = p;
     p->setProcessChannelMode(QProcess::MergedChannels);
     connect(p, &QProcess::readyRead, this, [this, p] {
         while (p->canReadLine()) {
@@ -62,7 +64,9 @@ void WlanProtocol::associate(const Profile& profile) {
     });
     connect(p, &QProcess::finished, this,
             [this, p, profile](int exitCode, QProcess::ExitStatus) {
+        if (m_assoc == p) m_assoc = nullptr;
         p->deleteLater();
+        if (m_cancelled) return;   // disconnected mid-association: stay down
         if (exitCode != 0) {
             emit errorOccurred(tr("Wi-Fi association failed (nmcli exited with code %1) — "
                                   "check the SSID and Wi-Fi password, that the network is "
@@ -87,10 +91,20 @@ void WlanProtocol::runDot1x(const Profile& profile) {
 }
 
 void WlanProtocol::disconnect() {
+    m_cancelled = true;
+    if (m_assoc && m_assoc->state() != QProcess::NotRunning)
+        m_assoc->terminate();
     if (m_inner) m_inner->disconnect();
-    if (!m_ssid.isEmpty()) {
-        const QString nmcli = QStandardPaths::findExecutable(QStringLiteral("nmcli"));
-        if (!nmcli.isEmpty()) {
+    const QString nmcli = QStandardPaths::findExecutable(QStringLiteral("nmcli"));
+    if (!nmcli.isEmpty()) {
+        if (!m_iface.isEmpty()) {
+            // Disconnect the device itself: an SSID is not necessarily a
+            // connection id, and `connection down <ssid>` can fail (or tear
+            // down a connection profile we did not create) on multi-profile
+            // systems.
+            QProcess::startDetached(nmcli,
+                {QStringLiteral("device"), QStringLiteral("disconnect"), m_iface});
+        } else if (!m_ssid.isEmpty()) {
             QProcess::startDetached(nmcli,
                 {QStringLiteral("connection"), QStringLiteral("down"), m_ssid});
         }

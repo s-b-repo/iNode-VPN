@@ -59,11 +59,14 @@ TTL window on a low-confidence read (`session.py` skips and re-fetches instead).
 
 ## 3. Proof of concept
 
-* Standalone: [`../captcha_lab.py`](../captcha_lab.py)
-  * `python captcha_lab.py accuracy <host:port> 12` — solver hit-rate, no logins
-  * `python captcha_lab.py reliable <host:port> <user> <pass>` — oracle-driven
+* Standalone (from the repo root; the script puts `backends/` on its own
+  import path, so no `PYTHONPATH` is needed):
+  [`../captcha_lab.py`](../captcha_lab.py)
+  * `python3 captcha_lab.py accuracy <host:port> 12` — solver hit-rate, no logins
+  * `python3 captcha_lab.py reliable <host:port> <user> <pass>` — oracle-driven
     auto-defeat, then prints the real post-captcha credential outcome
-* In the client: `h3csvpn/captcha.py` (stdlib BMP decode + ANSI preview +
+  * With no/invalid subcommand it prints usage and exits 2.
+* In the client: `backends/h3csvpn/captcha.py` (stdlib BMP decode + ANSI preview +
   optional `tesseract` solver), wired into `session.py` and enabled by default
   (`--auto-captcha`, persisted in `~/.config/h3csvpn/config.json`).
 

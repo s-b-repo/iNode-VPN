@@ -3,6 +3,177 @@
 All notable changes to the iNode Client (Qt edition) are documented here.
 This project loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.4.0] — 2026-12-17
+
+Docs, code-quality, automated-install and bug-handling pass. No wire-protocol
+or credential-format changes; the SPA knock discrepancy noted below is
+documented but intentionally **not** changed without a live gateway.
+
+### Added (tests / CI / issue handling)
+- **Shipped test suite** (`tests/`, 78 tests): crypto + RFC 4226 HOTP vectors,
+  HTTP framing (incl. hostile `Content-Length`/chunked cases), frame codec
+  and its buffer cap, XML building/parsing/escaping, hardened-XML rejection,
+  settings/CLI parsing, BMP decoder caps, route/mask parsing, SPA packet
+  shape. Previously `pyproject.toml`/CI referenced a `tests/` directory that
+  did not exist in this repo, so CI only import-checked the backend.
+- **Lint in CI**: `ruff` (rules in `backends/h3csvpn/pyproject.toml`:
+  `E`/`F`/`W`/`B`) over backend + tests, `shellcheck` over all shell scripts,
+  and the C++ build with `-DINODE_WERROR=ON` (`-Wall -Wextra -Werror`).
+- **Issue handling**: `.github/ISSUE_TEMPLATE/` bug/feature forms (asking for
+  `--version`/`--doctor` output, redaction guidance, TROUBLESHOOTING-first),
+  a PR template with the local check list, `CONTRIBUTING.md`, and
+  `SECURITY.md` (private reporting path).
+- **`deploy.sh --self-test`**: smoke-tests a built tree headlessly (binary
+  `--version`/`--doctor`, backend import + `--help`, shell syntax, backend
+  perms) with per-check `✗` lines and a non-zero exit on failure.
+- **`deploy.sh --version` / `--yes`** (and `INODE_YES=1`): flags may now be
+  combined in any order (`--yes --local`); non-interactive mode sets
+  `DEBIAN_FRONTEND=noninteractive` so package managers never block CI.
+
+### Fixed (bugs found by the new tests / re-audit)
+- **Tunnel frame-reassembly cap was missing** despite SECURITY-FINDINGS C2
+  claiming it Fixed: `FrameDecoder.feed()` now enforces `MAX_FRAME_BUFFER`
+  (1 MiB, `constants.py`) and raises instead of growing unboundedly.
+- **Bare-prefix subnet masks**: a gateway sending `SUBNETMASK: 24` got `/2`
+  (bit-count of the integer 24); `_mask_to_prefix()` now returns a bare
+  0–32 integer as the prefix and validates dotted masks via `ipaddress`
+  (garbage → safe `/32`). Bare IPv6 routes in `_normalize_cidr()` now become
+  `/128`, not `/32`.
+- **`Settings.load()` crashed on non-object JSON** (`AttributeError` on a
+  list/string/number config file): falls back to defaults; field filtering
+  uses `dataclasses.fields`.
+- **HTTP framing**: legal leading-zero `Content-Length` (`005`) was rejected;
+  conflicting duplicate `Content-Length` headers now rejected explicitly.
+- **Gateway-string parsing** (`cli.py`): rejects whitespace/control
+  characters instead of silently stripping CR/LF, validates ports to
+  1–65535 (usage error, not a socket overflow), and supports bracketed IPv6
+  (`[2001:db8::1]:8443`).
+- **BMP decoder**: truncated/hostile inputs now raise `ValueError` uniformly
+  (previously `struct.error`/`IndexError` on short files/palettes); depth is
+  validated before any palette/pixel reads.
+- **Crypto**: HOTP validates the digit count; an unparseable RSA public key
+  raises a clean `RuntimeError` ("PEM or DER") instead of leaking a
+  `ValueError` that the CLI misreported as bad gateway XML.
+- **`svpn-connect.sh`**: closed/EOF stdin at the password prompt now prints
+  the fix (`$H3C_SVPN_PASSWORD` or a terminal) and exits 1 instead of dying
+  silently under `set -e`; missing backend/helper is reported up front;
+  `INT`/`TERM` exit with 130/143 after teardown.
+- **ShellCheck clean** (`deploy.sh`, helpers): fixed `pipefail`/`grep -q`
+  races (incl. the ownership probe) and `cmd && a || b` chains in
+  `deploy.sh` and `inode-ipcfg-helper` (validation logic unchanged).
+
+### Fixed (installer / build)
+- **Checkout paths with parentheses** (e.g. a downloaded `iNode-VPN-main (1)`
+  folder) killed the build with `/bin/sh: Syntax error: "(" unexpected` in
+  the RCC step under both Make and Ninja. `deploy.sh` now detects
+  `()`/`#` (and spaces without Ninja) before configuring and prints the
+  exact move/symlink fix; fresh build dirs prefer Ninja when available.
+- `iproute2` (the `ip` command the tunnel needs at runtime) and optional
+  `ninja` are now installed by `deploy.sh` on all four distros and listed in
+  the per-distro docs.
+- C++: removed the one `-Wunused-variable` warning (`CredentialStore`
+  legacy-GPG migration) so the tree builds clean under `-Werror`.
+
+### Documentation
+- INSTALL/TROUBLESHOOTING: the paren-path build failure, `--yes`/`--self-test`/
+  `--version`, CI one-liner, `iproute2`/Ninja in the dep tables; fixed the
+  stale "GUI doesn't prompt at connect time" note (it has since 0.3.0).
+- Backend README: testing section now describes the shipped suite (the old
+  text claimed both "mock gateway tests passing" and "tests not shipped").
+- `docs/REVIEW.md` addendum records the three doc-claimed-but-missing fixes
+  above, and the still-open **SPA wire-format conflict** (declaredLen
+  endianness / `portCount` formula disagree between RE passes; code follows
+  `re/findings/spa.md`, single-port case unaffected — needs live validation).
+
+### Documentation (follow-up correctness pass, same day)
+- **PROTOCOLS.md**: WLAN now documented as `nmcli --ask` with the password on
+  stdin (it was still showing the password in argv, which the code stopped
+  doing long ago); split-tunnel defaults clarified (GUI on / CLI follows the
+  gateway unless `--split-tunnel`); `iproute2` added to SSL VPN runtime deps;
+  the SPA section no longer asserts the little-endian `declaredLen` form as
+  fact — both RE passes and the shipped code (`01 10`, `(n//2)+1`) are now
+  presented as the documented, unresolved conflict.
+- **INTEROP.md**: the mock gateway is no longer described as bundled (it lives
+  upstream; the shipped suite is `tests/`); `NET_EXTEND` now lists the
+  HTTP-header param-block form the backend parses; SPA digit default corrected
+  to `digits=5` + Luhn; `macAddress` default corrected to empty (not
+  `AA-BB-…`).
+- **PROTOCOL.md**: §8 pseudo-code digit count (`digits=5` + checksum), §9.1
+  OQ#1 marked resolved per Addendum A, OQ#6/OQ#7 and the §7.3 struct note
+  aligned with shipped behaviour and the SPA conflict.
+- **CAPTCHA.md**: `captcha_lab.py` commands now work as written from the repo
+  root (the script puts `backends/` on its import path itself; also a small
+  code fix so `python3 captcha_lab.py` prints usage instead of
+  `ModuleNotFoundError`); backend path corrected to
+  `backends/h3csvpn/captcha.py`.
+- **USAGE.md / INSTALL.md**: `--version`/`--self-test` in the quick reference,
+  empty-`$H3C_SVPN_PASSWORD`-counts-as-unset and EOF-prompt behaviour, CLI
+  exit-code pointer, manual-build Ninja/`-DINODE_WERROR`/paren-path notes,
+  quoted pip extras spec.
+- **TROUBLESHOOTING.md**: usage-error table updated to the current
+  `invalid gateway` messages (plus whitespace / port-range / bracketed-IPv6
+  rows); new entries for `--self-test` failures, the EOF password message,
+  and the tunnel frame-buffer cap message.
+- **SECURITY-FINDINGS.md**: C7 updated (route/DNS literals are now validated;
+  GUI-vs-CLI split-tunnel defaults clarified); C10's GPG-backend sentence
+  marked historical (backend removed in v0.3).
+- **Fixed (found while updating docs):** a frame-buffer-cap `ValueError`
+  raised during `NET_EXTEND` preamble parsing escaped `cli.main()` as a
+  traceback; it is now a clean `[x] tunnel setup failed` (exit 3), with a
+  regression test (79 tests total).
+
+### Fixed (wire protocol correctness — full audit vs `docs/PROTOCOL.md` + `re/findings/`)
+- **SPA knock bytes**: `declaredLen` is now emitted native little-endian
+  (`10 01`; the C struct field has no htons in `onKnockUDPMsg`) and
+  `portCount = len(ports)` — the later RE pass the 2026-06-22 entry claimed
+  but `spa.py` never actually implemented (it emitted BE / `(n//2)+1`).
+  Byte layout now pinned by tests; `PROTOCOL.md` §7.3, `PROTOCOLS.md`,
+  `REVIEW.md` and `INTEROP.md` updated to match (still live-unvalidated).
+- **SPA env through privilege escalation**: pkexec/sudo strip the caller's
+  environment, so `H3C_SPA_KEY/AID/PORTS` (set via `QProcessEnvironment`)
+  silently vanished before reaching the backend — SDP profiles could never
+  knock. `SslVpnProtocol` now passes `--preserve-env=…` to pkexec/sudo.
+  SDP profiles also now report `ProtocolKind::Sdp` instead of `SslVpn`.
+- **Kick-old session (PROTOCOL §3.8) implemented**: opt-in `--kick-old`
+  (backend) / profile toggle (GUI, off by default) — after login, queries
+  `olduser_info.cgi`'s `arrOldUserInfo` array and asks the gateway to kick
+  the existing session. Best-effort (never fails a good login), URL-quoted
+  ids, parser + wiring covered by tests.
+- **Split tunnel no longer overridden by the gateway**: an explicit
+  `0.0.0.0/0` (or `::/0`) in pushed routes forced full-tunnel split-default
+  routes even with `--split-tunnel` on. Split mode now drops the explicit
+  default like any other non-split route (both families); full-tunnel
+  gateway bypass unchanged. Regression-tested.
+- **HTTP**: interim 1xx responses (100/103) are skipped to the final
+  response on the same connection instead of being surfaced as the answer.
+- **CHANGEPWD prompts no longer echo the new password** (they used `input()`;
+  now `getpass`).
+- **Portal (H3C dialect)**: login attributes now follow the recovered order
+  (`0x21→0x67→0x68→0x65→0x66→0x71`): the bogus BAS_IP (our own IP claimed as
+  the access server's) is no longer sent in LOGIN_REQUEST, and the
+  unrecovered `0x38` is documented as omitted rather than guessed. The
+  anti-track hash challenge is now detected by scanning for the `0x82`
+  hash-key attribute (the actual tell) instead of guessed opcodes 0x79/0x7A.
+  Removed the dead user-MAC computation (never sent; `0x0A` is BAS_IP, not
+  user-mac). Stale `portalDialect` "not yet impl." comment corrected.
+- **EAD**: inbound packets now verify the keyed-MD5 seal (and header length)
+  before their opcode is acted on — previously any LAN host could spoof
+  `SEC_CHCK_SUCCESS`/`SEC_CHECK_FAIL` with no valid checksum.
+- **802.1X**: supplicant output is checked failure-first ("unsuccessful"
+  contains "success" and previously marked rejected auths Connected);
+  `disconnect()` is async (terminate + escalate-by-timer) instead of blocking
+  the GUI up to 3 s, and user-initiated teardown no longer surfaces as an
+  auth-failure error.
+- **L2TP/IPSec**: disconnecting mid-bring-up no longer races the `up`
+  helper's callback into a spurious "bring-up failed" error/`Failed` state.
+- **WLAN**: disconnecting during `nmcli` association now cancels it (the
+  association process is tracked; its completion no longer auto-starts
+  802.1X after the user disconnected); teardown uses
+  `nmcli device disconnect <iface>` when the interface is known (an SSID is
+  not necessarily a connection id).
+- **UI labels**: EAD profile type is no longer labelled "(stub)" — it is
+  implemented (experimental, untested vs live iMC).
+
 ## [0.3.0] — 2026-09-09
 
 Bug-fix, hardening and resource-usage release; GPG credential backend removed.

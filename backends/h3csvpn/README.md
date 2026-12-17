@@ -33,16 +33,21 @@ byte-layout, TUN/route/DNS programming, and the Zero-Trust SPA knock).
 | Zero-Trust SPA knock (HOTP) | ✅ packet builder (SDP registration is out of scope) |
 | Optional mutual TLS (client cert) | ✅ PEM client cert |
 | GM / SM2 (CNTLS / SKF UKey) gateways | ❌ not supported (TLS-layer only; noted limitation) |
-| Validated end-to-end against the bundled **mock gateway** | ✅ passing tests |
+| Unit/regression tests (`tests/` at repo root) | ✅ passing (`python3 -m pytest tests -q`) |
+| End-to-end against a **mock gateway** (upstream dev tree) | ⚠ not shipped in this repo; live-gateway validation below instead |
 | Validated against a **live** `SSLVPN-Gateway/7.0` | ✅ discovery + CAPTCHA + login reached; see `docs/CAPTCHA.md` |
 
-The client was validated against a faithful **mock gateway**
-(`mock/mock_gateway.py`) and then against a **live** `SSLVPN-Gateway/7.0`, which
-revealed the real capability layout (`/client_getinfo.cgi`, `true/false` flags,
-`<url>` block) — now handled — and a weak CAPTCHA, analysed in
+The client was validated upstream against a faithful **mock gateway** and
+then against a **live** `SSLVPN-Gateway/7.0`, which revealed the real
+capability layout (`/client_getinfo.cgi`, `true/false` flags, `<url>` block)
+— now handled — and a weak CAPTCHA, analysed in
 **[`docs/CAPTCHA.md`](../../docs/CAPTCHA.md)**. The CAPTCHA is auto-solved by
 `h3csvpn/captcha.py` (stdlib BMP decode + ANSI terminal preview + optional
 `tesseract` OCR); `--auto-captcha` / `--no-auto-captcha` is a persisted toggle.
+This repository ships the unit/regression suite in [`tests/`](../../tests)
+(repo root) covering crypto/HOTP vectors, HTTP framing, frame codec caps,
+XML parsing/escaping, config/CLI parsing, BMP caps, route/mask parsing and
+the SPA packet shape.
 
 ---
 
@@ -123,6 +128,7 @@ Get a gateway's pin with:
 ### Useful flags
 
 `--domain/-d` auth domain · `--vldcode` CAPTCHA answer · `--ead` send host-check ack ·
+`--kick-old` kick an existing session for this user after login (concurrent-session limit) ·
 `--client-cert` mutual-TLS PEM · `--rsa-pubkey` firmware RSA-password variant ·
 `--min-tls 1.0|1.2` · `--ifname` TUN name template · `--no-tunnel` · `-v/-vv` verbose.
 
@@ -146,8 +152,9 @@ backends/h3csvpn/
 docs/PROTOCOL.md (repository root)   the full reverse-engineered protocol specification
 ```
 
-The mock gateway and the pytest suite referred to below live in the upstream
-`h3c-svpn` development tree and are **not** shipped in this repository.
+The mock gateway referred to below lives in the upstream `h3c-svpn`
+development tree and is **not** shipped in this repository; the unit/regression
+pytest suite under [`tests/`](../../tests) (repo root) **is** shipped.
 
 The connection flow (`docs/PROTOCOL.md` §2 at the repository root): *(optional SPA knock)* → TLS →
 `GET /svpn/index.cgi` → parse capabilities/domains → *(CAPTCHA)* →
@@ -159,22 +166,22 @@ The connection flow (`docs/PROTOCOL.md` §2 at the repository root): *(optional 
 
 ## Testing
 
-Upstream (not shipped here):
+Shipped here (`tests/` at the repository root; no gateway or root needed):
 
 ```bash
-python -m pytest                  # 32 tests: protocol, crypto, framing, e2e mock
-python -m mock.mock_gateway --port 4443 --challenge   # run the mock standalone
+python3 -m pytest tests -q        # 78 tests: crypto, framing, HTTP, XML, config/CLI, BMP, vnic, SPA
+ruff check --config backends/h3csvpn/pyproject.toml backends/h3csvpn tests
+./deploy.sh --self-test           # binary + backend import + shell syntax + perms
+PYTHONPATH=backends python3 -m h3csvpn --help
+./svpn-connect.sh --auth-only <gw>:<port> <user> <domain>   # against your gateway
 ```
 
-In this repository the quick checks are `python3 -m compileall backends/h3csvpn`,
-`PYTHONPATH=backends python3 -m h3csvpn --help`, and an `--auth-only` run
-against your gateway.
-
-The end-to-end tests stand up the mock gateway over TLS and drive the real
-client through auth (incl. CAPTCHA and SMS challenge), the `NET_EXTEND` tunnel,
-network-config parsing, and a data-frame round trip — all without root.
-
 The SPA HOTP is checked against the **official RFC 4226 test vectors**.
+
+Not shipped here: the upstream end-to-end suite that stands up a mock
+gateway over TLS and drives the real client through auth (incl. CAPTCHA and
+SMS challenge), `NET_EXTEND`, network-config parsing and a data-frame round
+trip. Live validation status is in [`docs/INTEROP.md`](../../docs/INTEROP.md).
 
 ---
 

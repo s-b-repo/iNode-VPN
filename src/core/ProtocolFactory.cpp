@@ -22,7 +22,7 @@ std::unique_ptr<IProtocol> ProtocolFactory::create(ProtocolKind kind, QObject* p
             // preceded by a Single-Packet-Authorization knock that opens the
             // gateway port. We drive it with the same backend, supplying the
             // SPA knock parameters from the profile.
-            return std::make_unique<SslVpnProtocol>(parent);
+            return std::make_unique<SslVpnProtocol>(parent, ProtocolKind::Sdp);
     }
     return nullptr;
 }

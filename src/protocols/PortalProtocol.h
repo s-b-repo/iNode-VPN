@@ -81,7 +81,6 @@ private:
     QString     m_user;
     QString     m_pass;
     QByteArray  m_userIp;     // 4 bytes
-    QByteArray  m_userMac;    // 6 bytes (H3C TLV dialect)
     int         m_dialect    = 0;   // 0 = standard v2, 1 = H3C TLV
     quint16     m_serialNo   = 0;
     quint16     m_reqId      = 0;

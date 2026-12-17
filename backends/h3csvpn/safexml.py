@@ -36,7 +36,7 @@ try:  # pragma: no cover - exercised only when the dep is present
         return _defused_fromstring(_to_bytes(data))
 
     HARDENING = "defusedxml"
-except Exception:  # defusedxml not installed -> manual guard
+except ImportError:  # defusedxml not installed -> manual guard
     def fromstring(data) -> _ET.Element:
         raw = _to_bytes(data)
         if _DTD_RE.search(raw):

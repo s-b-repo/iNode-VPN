@@ -72,6 +72,7 @@ static void serializeNonSecret(const Profile& p, QJsonObject& o) {
     o[QStringLiteral("sslvpnSplitTunnel")] = p.sslvpnSplitTunnel;
     o[QStringLiteral("sslvpnPinSha256")]   = p.sslvpnPinSha256;
     o[QStringLiteral("sslvpnEadHostcheck")] = p.sslvpnEadHostcheck;
+    o[QStringLiteral("sslvpnKickOld")]      = p.sslvpnKickOld;
     // sslvpnSpaKey — stored via CredentialStore.
     o[QStringLiteral("sslvpnSpaAid")]      = p.sslvpnSpaAid;
     o[QStringLiteral("sslvpnSpaPorts")]    = p.sslvpnSpaPorts;
@@ -141,6 +142,7 @@ static Profile fromJson(const QJsonObject& o, LegacyPlaintext* legacy) {
     p.sslvpnSplitTunnel = o.value(QStringLiteral("sslvpnSplitTunnel")).toBool(true);
     p.sslvpnPinSha256   = o.value(QStringLiteral("sslvpnPinSha256")).toString();
     p.sslvpnEadHostcheck = o.value(QStringLiteral("sslvpnEadHostcheck")).toBool(false);
+    p.sslvpnKickOld = o.value(QStringLiteral("sslvpnKickOld")).toBool(false);
     p.sslvpnSpaAid      = o.value(QStringLiteral("sslvpnSpaAid")).toString();
     p.sslvpnSpaPorts    = o.value(QStringLiteral("sslvpnSpaPorts")).toString();
 

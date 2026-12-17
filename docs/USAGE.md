@@ -21,6 +21,8 @@ options, and what to do when something doesn't connect.
 | Disconnect the running instance | `iNodeClient-Qt --disconnect` (exit 3 if nothing runs) |
 | Raise the running window | `iNodeClient-Qt` (a second launch never opens a duplicate) |
 | Environment report | `iNodeClient-Qt --doctor` |
+| Version | `iNodeClient-Qt --version` (or `./deploy.sh --version`) |
+| Post-install smoke test | `./deploy.sh --self-test` (see [INSTALL.md](INSTALL.md)) |
 | Update to latest | `./deploy.sh --update` |
 | CLI SSL VPN connect | `./svpn-connect.sh <gw>:<port> <user> [domain]` |
 | CLI auth-only (no root) | `./svpn-connect.sh --auth-only <gw>:<port> <user> [domain]` |
@@ -41,7 +43,10 @@ options, and what to do when something doesn't connect.
      the editor; each stores its own credentials.
 3. **Trust settings** (SSL VPN): for self-signed gateways set either a
    **SHA-256 pin** or a **CA file**. Verification is on by default; `--insecure`
-   exists on the CLI but the GUI steers you to pinning.
+   exists on the CLI but the GUI steers you to pinning. Two opt-in post-login
+   steps live here too: *Send EAD host-check acknowledgement* and *Kick an
+   already-logged-in session for this user* (the latter for gateways with a
+   concurrent-session limit; off by default).
 4. Enter the password. **Store password** is ticked by default for new
    profiles, so it goes into the credential backend (KWallet / Secret
    Service / AES-256-GCM file — whichever is active, as shown by `--doctor`).
@@ -87,9 +92,16 @@ iNodeClient-Qt --disconnect
 PYTHONPATH=backends python3 -m h3csvpn gw:443 -u alice -d RADIUS -v
 ```
 
-**Password handling:** read from `$H3C_SVPN_PASSWORD` if set, otherwise
-prompted without echo — never on a command line, never in `ps`.
+**Password handling:** read from `$H3C_SVPN_PASSWORD` if set and non-empty
+(an empty value counts as unset), otherwise prompted without echo — never on
+a command line, never in `ps`. If stdin is closed/EOF at the prompt you get
+`svpn-connect.sh: no password available …` (exit 1) instead of a silent
+death — set `$H3C_SVPN_PASSWORD` or run from a terminal (see
+[TROUBLESHOOTING.md §5](TROUBLESHOOTING.md#5-ssl-vpn)).
 **Ctrl-C** = clean logout + tunnel teardown.
+**Exit codes:** 0 clean, 2 usage/auth/TLS, 3 tunnel setup, 4 needs root,
+5 tunnel failed at runtime — full table in the
+[backend README](../backends/h3csvpn/README.md#exit-codes).
 
 **Get a gateway's pin** (trust-on-first-use helper):
 

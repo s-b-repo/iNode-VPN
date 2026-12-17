@@ -38,10 +38,13 @@ namespace inode {
 class SslVpnProtocol : public IProtocol {
     Q_OBJECT
 public:
-    explicit SslVpnProtocol(QObject* parent = nullptr);
+    // `kind` is SslVpn normally, Sdp when created for an SDP profile (same
+    // backend, preceded by the SPA knock) so reporting/logs stay accurate.
+    explicit SslVpnProtocol(QObject* parent = nullptr,
+                            ProtocolKind kind = ProtocolKind::SslVpn);
     ~SslVpnProtocol() override;
 
-    ProtocolKind kind() const override { return ProtocolKind::SslVpn; }
+    ProtocolKind kind() const override { return m_kind; }
     bool isImplemented() const override { return true; }
 
     void connectWith(const Profile& profile) override;
@@ -56,7 +59,8 @@ private:
     // (or sudo) unless we are already root. Returns false if no escalation
     // path exists when one is needed.
     bool buildHelperInvocation(const QStringList& helperArgs,
-                               QString* launcher, QStringList* full) const;
+                               QString* launcher, QStringList* full,
+                               const QStringList& preserveEnv = {}) const;
     // Ask the helper to tear the tunnel down (SIGINTs the root backend).
     // Detached: disconnect()/shutdown must never block the GUI for the
     // backend's full logout+teardown; the backend's finished() reports
@@ -68,6 +72,7 @@ private:
     // Locate the inode-svpn-helper script.
     static QString helperPath();
 
+    ProtocolKind m_kind    = ProtocolKind::SslVpn;
     QProcess* m_proc       = nullptr;
     QTimer*   m_statsTimer = nullptr;
     QString   m_connName;        // svpn-<id8>; also the helper pidfile key

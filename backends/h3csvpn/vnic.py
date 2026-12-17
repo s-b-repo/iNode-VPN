@@ -27,7 +27,7 @@ from .tunnel import NetworkConfig
 
 def _ip(*args: str, check: bool = True) -> int:
     cmd = ["ip", *args]
-    res = subprocess.run(cmd, stdout=subprocess.DEVNULL,
+    res = subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL,
                          stderr=subprocess.PIPE)
     if check and res.returncode != 0:
         raise RuntimeError(f"`{' '.join(cmd)}` failed: "
@@ -36,8 +36,23 @@ def _ip(*args: str, check: bool = True) -> int:
 
 
 def _mask_to_prefix(mask: str) -> int:
+    """Dotted netmask ("255.255.255.0") or bare prefix length ("24") -> prefix.
+
+    Some gateways send ``SUBNETMASK: 24`` (a bare integer); counting bits in
+    ``int("24")`` would wrongly yield /2, so a bare 0-32 integer is returned
+    as-is. Anything unparseable (or a non-contiguous mask) falls back to a
+    safe /32 host route rather than guessing a wider prefix.
+    """
+    mask = (mask or "").strip()
+    if "." not in mask:
+        try:
+            prefix = int(mask)
+        except ValueError:
+            return 32
+        return prefix if 0 <= prefix <= 32 else 32
     try:
-        return sum(bin(int(o)).count("1") for o in mask.split("."))
+        ipaddress.IPv4Address(mask)  # validate octets/ranges
+        return ipaddress.IPv4Network(f"0.0.0.0/{mask}").prefixlen
     except ValueError:
         return 32
 
@@ -126,9 +141,12 @@ class VirtualNIC:
         orig_gw = _original_default_gw()
 
         # A gateway that sends an explicit "0.0.0.0/0" (or "::/0") inside
-        # ROUTES means full tunnel even though cfg.routes is non-empty — it
-        # must get the same gateway bypass as an implicit redirect-all, or
-        # the tunnel's own TLS traffic routes into the TUN and deadlocks.
+        # ROUTES means full tunnel even though cfg.routes is non-empty — unless
+        # the user asked for split tunnel, in which case the explicit default
+        # is dropped like any other non-split route (only the remaining pushed
+        # subnets go through the TUN). Full tunnel (implicit or explicit) must
+        # get the gateway bypass below, or the tunnel's own TLS traffic routes
+        # into the TUN and deadlocks.
         v4_routes, v6_routes = [], []
         explicit_v4_default = explicit_v6_default = False
         for r in cfg.routes:
@@ -148,8 +166,9 @@ class VirtualNIC:
             else:
                 v6_routes.append(net)
 
-        full_tunnel = ((cfg.default_gateway and not cfg.routes and not split_tunnel)
-                       or explicit_v4_default)
+        full_tunnel = (not split_tunnel
+                       and ((cfg.default_gateway and not cfg.routes)
+                            or explicit_v4_default))
         if full_tunnel and (not server_ip or not orig_gw):
             # Without a bypass route for the gateway's own IP the encrypted
             # connection would route into the TUN and hang the tunnel.
@@ -178,8 +197,11 @@ class VirtualNIC:
             self._add_route(False, net, "dev", self.ifname)
 
         # 3) IPv6 routes (tracked for cleanup; full-tunnel split if needed).
-        v6_full = (cfg.ipv6address and cfg.default_gateway and not cfg.ipv6routes) \
-            or explicit_v6_default
+        #    Split mode suppresses the implicit/explicit IPv6 default too.
+        v6_full = (not split_tunnel
+                   and ((cfg.ipv6address and cfg.default_gateway
+                         and not cfg.ipv6routes)
+                        or explicit_v6_default))
         if cfg.ipv6address and v6_full:
             for net in ("::/1", "8000::/1"):
                 self._add_route(True, net, "dev", self.ifname)
@@ -217,7 +239,8 @@ class VirtualNIC:
             sys.stderr.write(f"[!] could not back up {resolv} ({exc}); leaving "
                              "DNS unchanged — is /etc read-only or immutable?\n")
             return
-        body = "\n".join([C.RESOLV_MARKER] + [f"nameserver {s}" for s in servers]) + "\n"
+        body = "\n".join(
+            [C.RESOLV_MARKER] + [f"nameserver {s}" for s in servers]) + "\n"
         _atomic_write(resolv, body.encode("utf-8"))
         self._dns_changed = True
 
@@ -284,6 +307,8 @@ def _normalize_cidr(route: str) -> str:
             net = ipaddress.ip_network(f"{parts[0]}/{prefix}", strict=False)
         elif "/" in route:
             net = ipaddress.ip_network(route, strict=False)
+        elif ":" in route:  # bare IPv6 host route
+            net = ipaddress.ip_network(f"{route}/128", strict=False)
         else:
             net = ipaddress.ip_network(f"{route}/32", strict=False)
     except ValueError:
@@ -294,14 +319,15 @@ def _normalize_cidr(route: str) -> str:
 def _original_default_gw() -> str:
     """The IPv4 default gateway BEFORE we touch routing (so the tunnel's own
     traffic and excluded networks keep using the physical path)."""
-    res = subprocess.run(["ip", "route", "show", "default"],
-                         capture_output=True, text=True)
-    for tok in res.stdout.split():
-        if tok == "via":
-            idx = res.stdout.split().index("via")
-            parts = res.stdout.split()
-            if idx + 1 < len(parts):
-                return parts[idx + 1]
+    try:
+        res = subprocess.run(["ip", "route", "show", "default"], check=False,
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    parts = res.stdout.split()
+    for idx, tok in enumerate(parts):
+        if tok == "via" and idx + 1 < len(parts):
+            return parts[idx + 1]
     return ""
 
 

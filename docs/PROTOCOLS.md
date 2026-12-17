@@ -30,7 +30,7 @@ disconnect. The same applies to WLAN (which wraps the 802.1X plugin).
 
 Wireless 802.1X in `src/protocols/WlanProtocol.cpp`:
 
-1. `nmcli device wifi connect <ssid> password <pw> ifname <iface>` — hands association to NetworkManager, which is the only supplicant that plays nicely with WPA3/802.11w on modern distros.
+1. `nmcli --ask device wifi connect <ssid> ifname <iface>`, with the Wi-Fi password supplied on **stdin** (never in argv/`ps`) — hands association to NetworkManager, which is the only supplicant that plays nicely with WPA3/802.11w on modern distros.
 2. Once associated, the Dot1x plugin runs the same 802.1X flow as the wired case on the now-connected `wlanX` interface.
 
 If the profile's SSID field is empty, the plugin falls back to plain 802.1X (useful for pre-associated setups).
@@ -99,20 +99,20 @@ REQUEST builders hardcode constants in the binary).
 
 **How it's implemented.** Rather than re-deriving the wire format in C++, `SslVpnProtocol` drives a bundled clean-room backend — the pure-Python `h3csvpn` package under `backends/h3csvpn/` — exactly as the 802.1X plugin wraps `minieap` and the L2TP plugin wraps `strongswan`. The backend was reverse-engineered from the binary above and validated end-to-end against a live `SSLVPN-Gateway/7.0`.
 
-Flow (`backends/h3csvpn`; full spec in `docs/PROTOCOL.md` of the h3c-svpn source tree):
+Flow (`backends/h3csvpn`; full spec in [PROTOCOL.md](PROTOCOL.md)):
 
 1. *(optional SPA knock)* → TLS → `GET /svpn/index.cgi` → **302 → `/client_getinfo.cgi`**; parse the `gatewayinfo` (capability flags `true`/`false`, CGI URLs in a `<url>` block, domain list).
 2. *(optional CAPTCHA)* `GET /vldimg.cgi` → BMP; the backend OCR-solves it (`tesseract`) and auto-retries against the server's reply oracle.
 3. `POST <login.cgi>` body `request=` + URL-encoded `<data>` login XML (username `user@domain`, password cleartext-in-TLS by default, or RSA/SM2 variants) → challenge/2FA loop (SMS, PROMPTPWD, CHANGEPWD), kick-concurrent-session, optional EAD ack.
 4. `NET_EXTEND` on a fresh TLS socket → network-config block → program a TUN device + routes + DNS → raw IP packets in 4-byte frames with a 1 s heartbeat → `GET /svpn/logout.cgi` on teardown. The live `SSLVPN-Gateway/7.0` returns the param block in the **HTTP response headers** (`IPADDRESS`/`SUBNETMASK`/`ROUTES`/`GATEWAY`, with `Content-Length: 0`), and `SUBNETMASK` is a prefix length (e.g. `24` = `/24`); the backend parses both that header form and the older body/frame forms.
 
-**Split tunnel (enterprise).** By default the client routes only the subnets the gateway pushes (`ROUTES`) through the VPN and leaves the host default route + system DNS untouched, so general internet traffic is unaffected. The per-profile *Split tunnel* toggle (CLI `--split-tunnel`) enforces this even if a gateway requests redirect-all. The test gateway used during development pushes specific corporate subnets and no DNS, so it is naturally split. Verified end-to-end: with the tunnel up, the host default route and `/etc/resolv.conf` are unchanged, public internet stays reachable directly, and the corporate subnets are reachable through `inode0`.
+**Split tunnel (enterprise).** In GUI profiles the *Split tunnel* toggle defaults **on**: only the subnets the gateway pushes (`ROUTES`) go through the VPN, and the host default route + system DNS are left untouched, so general internet traffic is unaffected. The toggle enforces split routing even if a gateway requests redirect-all. The CLI backend behaves differently by default: without `--split-tunnel` it follows the gateway's request (pushed routes → split; no routes/`0.0.0.0/0` → full tunnel, with the gateway-IP bypass route). Pass `--split-tunnel` on the CLI to get the GUI's default-on behaviour. The test gateway used during development pushes specific corporate subnets and no DNS, so it is naturally split. Verified end-to-end: with the tunnel up, the host default route and `/etc/resolv.conf` are unchanged, public internet stays reachable directly, and the corporate subnets are reachable through `inode0`.
 
 **Integration plumbing.** Because the tunnel needs `CAP_NET_ADMIN`, the GUI launches the backend through `scripts/inode-svpn-helper` via `pkexec` (polkit action `org.inode.ClientQt.svpn`), or directly if already root. The password is streamed on the helper's **stdin** (never in argv/`ps`); `PYTHONSAFEPATH=1` pins module resolution to the vendored backend. `disconnect()` runs `inode-svpn-helper stop`, which `SIGINT`s the backend for a clean gateway logout + TUN teardown. The Qt layer parses backend output to drive connection state and live stats (interface / IP / DNS).
 
 **Profile mapping.** `serverHost[:serverPort]` (or the SSL VPN *Gateway URL*) → gateway; `username`/`domain` → `-u`/`-d`; trust mode → system CA (default) / `--cafile` (Pinned, from `caCertPath`) / `--insecure` (None); a per-profile **SHA-256 cert pin** (with a one-click *Fetch* button) → `--pin-sha256`, which **overrides** the trust mode — the correct, secure way to trust a self-signed gateway whose cert CN doesn't match the host (so a CA bundle can't validate it); `userCertPath` → mutual-TLS client cert.
 
-**Runtime deps:** `python3` (stdlib only for the core), `tesseract` for CAPTCHA OCR, `pkexec`/polkit for the tunnel. Optional `python3-defusedxml` (hardened XML) and `python3-cryptography` (RSA password variant).
+**Runtime deps:** `python3` (stdlib only for the core), `iproute2` (the `ip` command — required to program the TUN/routes), `tesseract` for CAPTCHA OCR, `pkexec`/polkit for the tunnel. Optional `python3-defusedxml` (hardened XML) and `python3-cryptography` (RSA password variant).
 
 **Limitations (inherited from the backend):** GM/SM2 (CNTLS / SKF UKey) gateways are TLS-layer-only (unsupported); Zero-Trust SDP registration that issues the per-client SPA key is out of scope (only the knock builder exists).
 
@@ -143,9 +143,11 @@ Both seals are constant across all clients/sessions (no per-session derivation),
 
 ## SDP (port 19006) — 🧪 experimental (SPA knock + SSL VPN)
 
-SDP (software-defined perimeter) is, in H3C's stack, an **SSL VPN preceded by a Single-Packet-Authorization (SPA) knock** that opens the otherwise-closed gateway port. That is now wired up: an **SDP** profile (or any SSL VPN profile with the *SPA key/AID/ports* filled in) sends the RFC-4226-HOTP knock — `backends/h3csvpn/spa.py`, validated 47-byte packet — before the TLS/auth flow (`--spa-key/--spa-aid/--spa-ports/--spa-knock-port`).
+SDP (software-defined perimeter) is, in H3C's stack, an **SSL VPN preceded by a Single-Packet-Authorization (SPA) knock** that opens the otherwise-closed gateway port. That is now wired up: an **SDP** profile (or any SSL VPN profile with the *SPA key/AID/ports* filled in) sends the RFC-4226-HOTP knock — `backends/h3csvpn/spa.py`, 47-byte packet builder (structurally covered by `tests/test_captcha_vnic_spa.py`, **not** validated against a live SDP gateway) — before the TLS/auth flow (`--spa-key/--spa-aid/--spa-ports/--spa-knock-port`).
 
-Verified against `libZeroTrust.so` (`onKnockUDPMsg` @0x22630, `generateOTP` @0x1bd70): packet is `declaredLen=0x0110` (written **native little-endian** → bytes `10 01`) · `aid[32]` (raw string bytes) · `pktID=bswap(rand)` · `password[6]` · `portCount` · ports (htons); fire-and-forget UDP to **hardcoded dst port 8000** (`knockPort` is a separate packet field). Register port 19006 / knock 59993 are **config-supplied**, not constants in this binary.
+Recovered from `libZeroTrust.so` (`onKnockUDPMsg` @0x22630, `generateOTP` @0x1bd70): packet layout is `declaredLen` u16 (**native little-endian** → wire `10 01`; the struct field is assigned without htons) · `aid[32]` (raw string bytes) · `pktID` u32 BE (`bswap(rand)`) · `password[6]` · `portCount` u8 (**= `len(ports)`**) · ports (htons); fire-and-forget UDP to **hardcoded dst port 8000** (`knockPort` is a separate packet field). Register port 19006 / knock 59993 are **config-supplied**, not constants in this binary.
+
+> An earlier RE pass (`re/findings/spa.md`) described big-endian `declaredLen` and `portCount = (n//2)+1`; the later function-level re-check above supersedes it, and `spa.py` implements the later form (byteLayout pinned by `tests/test_captcha_vnic_spa.py`). Not yet validated against a live SDP gateway — if yours rejects the knock, capture the real client's packet and diff (see [INTEROP.md](INTEROP.md)); the GUI also preserves the `H3C_SPA_*` environment through pkexec/sudo (`--preserve-env`) so the knock parameters actually reach the backend.
 
 - **Password = `generateOTP(clientKey, counter, digits=5, addLuhn=1)`**: HMAC-SHA1 over an **8-byte big-endian counter**, RFC-4226 dynamic truncation, `mod 100000` (5 digits) **+ 1 Luhn check digit** ⇒ 6 ASCII digits. **Correction:** the counter is a **random** value (`(int)rand()`), *not* time- or event-based; the **same `rand()`** value is byte-swapped to form `pktID`, so the gateway recovers the counter from `pktID`. (`spa.py` already produces byte-identical output: a random `pkt_id` packed big-endian on the wire and fed to HOTP as the counter.)
 

@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest an enhancement or a protocol/interop addition.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to do that the client cannot do today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What should happen, for which protocol (SSL VPN, 802.1X, WLAN, L2TP, Portal, EAD, SDP)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you use today, related docs (docs/PROTOCOL.md sections) or captures — no secrets/passwords.
+    validations:
+      required: false

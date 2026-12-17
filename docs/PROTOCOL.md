@@ -465,8 +465,12 @@ otp     = bin % DIGITS_POWER[digits]                     # decimal string, sprin
 - `key` = per-client `clientKey` (from SDP registration; persisted `SdpKey-<ip>`).
 - `counter` = the random uint32 `pktID` sent in clear in the packet.
 - Call passes `digits=5, addChecksum=1, mode=8`; the packet copies **6 bytes**
-  into the password field. **[VALIDATE]** effective digit count (5 vs 6) against
-  a live knock.
+  into the password field. The shipped backend implements exactly this
+  (`SpaConfig.digits=5`, `SPA_HOTP_DIGITS=5` in `constants.py`, plus the Luhn
+  check digit) — a later RE pass recorded in `docs/PROTOCOLS.md` (SDP section)
+  confirms the same call. Still **[VALIDATE]** against a live knock when one
+  is available (the `declaredLen`/`portCount` encoding in §7.3 in particular
+  rests on that later RE pass), but the digit count itself is settled.
 
 ### 5.7 Not used on the SSL VPN login wire (for reference)
 - **Local config AES-128-CBC** (fixed): key `EC D4 4F 7B C6 DD 7D DE 2B 7B 51 AB
@@ -631,9 +635,20 @@ _tagNICInfo: iLocalGatewayIP, iPhyGateway, iGateway, iSubnetMask, iSubnetMaskLen
    virtualIP, ulDnsAddr0, ulDnsAddr1, oDnsAddrs[v4], oDnsIPv6, m_routes(vector<rte>),
    m_fallBackRoutes, ulMTU, bDefaultGateway, bChangeDns, bChangeRoute, bRouteLimit(IPv6)
 NS_ROUTE::rte: dst, mask/prefixlen, gateway/nexthop, metric, rt_mtu
-SpaKnockPacket: declaredLen@00(u16 BE=0x0110) clientAid[32]@02 pktID@22(u32 BE=bswap(rand))
-   password[6]@26(HOTP) portCount@2c((n/2)+1) port0@2d(htons) portN[]@2f(htons)
+SpaKnockPacket: declaredLen@00(u16 native-endian=0x0110, wire 10 01 on x86)
+   clientAid[32]@02 pktID@22(u32 BE=bswap(rand))
+   password[6]@26(HOTP) portCount@2c(len(ports)) port0@2d(htons) portN[]@2f(htons)
 ```
+
+> **SPA field encoding (later RE pass supersedes the first):** an earlier RE
+> pass (`re/findings/spa.md`, and this section as originally written)
+> described `declaredLen` as big-endian `01 10` and `portCount = (n//2)+1`.
+> The later function-level re-check of `onKnockUDPMsg` recorded in
+> `docs/PROTOCOLS.md` established the native little-endian store (the C
+> struct field is assigned without htons, unlike `pktID`/ports) and
+> `portCount = len(ports)`; the shipped `spa.py` implements the later pass.
+> Still not validated against a live SDP gateway — capture-and-diff there
+> remains the settlement test (see `docs/INTEROP.md`).
 
 ### 7.4 Internal IPC (not on the network wire; for a full client clone)
 - GUI ↔ daemon: FIFO bus under `/tmp/iNode/` (`iNodeCmn`/`iNodeClient`, 48-byte
@@ -758,7 +773,7 @@ function sslvpn_connect(host, port=443, user, pass, domain_hint, opts):
 # helper: SPA knock (Zero-Trust)
 function send_spa_knock(ip, port, aid, key):
     r = random_u32()
-    otp = hotp_sha1(key, counter=r, digits=6)                     # §5.6
+    otp = hotp_sha1(key, counter=r, digits=5, add_checksum=1)     # §5.6 (5 digits + Luhn = 6 chars)
     pkt = u16be(0x0110) + aid_padded_32(aid) + u32be(r) + otp[0:6] +
           u8((nports/2)+1) + u16be(port) [+ u16be(extra_ports)...]
     udp_sendto(ip, port, pkt)
@@ -773,11 +788,11 @@ function send_frame(sock, type, sub, payload):
 ## 9. Open Questions / Unknowns & Interop Test Plan
 
 ### 9.1 Open questions (priority order)
-1. **[CRITICAL] Login password encoding.** Cleartext-in-TLS (traced SSL VPN code)
-   vs RSA-pubkey+base64 (docs/strings). Resolve by capturing one real login. If
-   the gatewayinfo or a separate response carries an RSA public key
-   (`H3C_USER_RSAKEY`/`szUserRsaKey`), implement `base64(RSA_encrypt(pubkey,pw))`;
-   else send cleartext. (crypto vs docs conflict — flagged.)
+1. **[RESOLVED — Addendum A] Login password encoding.** Cleartext-in-TLS on the
+   standard V7 path (no asymmetric primitive is even linked in
+   `libiNodeSslvpnPt.so`). The shipped client sends cleartext-in-TLS and keeps
+   an optional `base64(RSA_encrypt(pubkey,pw))` mode (`--rsa-pubkey`) for any
+   firmware that advertises `H3C_USER_RSAKEY`.
 2. **`<private>` blob byte layout** (`makePrivateContent`). Likely accepted empty;
    confirm whether the gateway requires specific OS/host fields. Capture and diff.
 3. **`svpnginfo` value composition** — server-issued opaque token; client just
@@ -788,10 +803,14 @@ function send_frame(sock, type, sub, payload):
 5. **V7 login URL/path** — `/svpn/vpnuser/check.cgi` is the observed value but is
    discovered from `<login>` in gatewayinfo / `<url>` in domainlist; always use
    the discovered value, not the constant.
-6. **SPA HOTP digit count** (5 vs 6) and whether the gateway enforces pktID
-   replay windows.
+6. **SPA HOTP digit count** — shipped as `digits=5` + Luhn check digit
+   (= 6-char field, §5.6); live-validate that and pktID replay windows. The
+   `declaredLen` encoding (§7.3 note) is the
+   other live-validation item here.
 7. **macAddress format** — `AA-BB-CC-DD-EE-FF` vs `AA:BB:CC:DD:EE:FF` vs `H;`
-   prefix differ between agents; try `AA-BB-CC-DD-EE-FF` first.
+   prefix differ between agents. The shipped client sends an **empty**
+   `<macAddress>` unless `--mac` is supplied; capture the real client's value
+   before assuming a format is required.
 8. **`language` value** — `cn`/`CN`/`1` vs `en`/`EN` observed inconsistently;
    `cn` is safest default.
 9. **SNI bytes** (handled in `libACE_SSL`) and exact GMTLS cipher suite list, if

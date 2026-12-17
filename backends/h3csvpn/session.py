@@ -6,6 +6,7 @@ network-config -> virtual NIC -> data pump -> logout.
 """
 from __future__ import annotations
 
+import getpass
 import select
 import sys
 import time
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit
 from . import constants as C
 from . import protocol as P
 from .crypto import urlencode_body, make_private_blob, rsa_encrypt_password_b64
-from .httpclient import Connection, Response
+from .httpclient import Connection, HTTPError
 from .transport import TLSConfig, tls_connect
 from .tunnel import Tunnel, TunnelClosed, NetworkConfig, parse_netconfig
 from . import spa as spa_mod
@@ -45,6 +46,7 @@ class Options:
     rsa_pubkey: Optional[bytes] = None   # enables RSA password mode if set
     zero_trust: Optional[spa_mod.SpaConfig] = None
     ead: bool = False
+    kick_old: bool = False   # kick an existing session for this user (PROTOCOL §3.8)
     keepalive_max_miss: int = C.DEFAULT_KEEPALIVE_MAX_MISS
     # CAPTCHA handling (the live gateway gates login on a weak BMP captcha)
     auto_captcha: bool = True       # OCR-solve and auto-retry on "Verify code error"
@@ -64,6 +66,14 @@ class Prompter:
             return ""
 
     def challenge_code(self, ctype: str, message: str) -> str:
+        # A CHANGEPWD "code" is the new password: never echo it.
+        if ctype == "CHANGEPWD":
+            try:
+                return getpass.getpass(f"[challenge:{ctype}] {message}\nNew password: ")
+            except EOFError:
+                sys.stderr.write(
+                    "[!] new password required but no input is available.\n")
+                return ""
         try:
             return input(f"[challenge:{ctype}] {message}\nCode: ").strip()
         except EOFError:
@@ -153,7 +163,6 @@ class SslVpnSession:
         # 2) domain list (if advertised / redirected)
         domain_id = "0"
         if saw_domainlist or self.creds.domain:
-            dl_url = login_url  # the domainlist is usually fetched from index flow
             try:
                 dresp = conn.get(C.PATH_INDEX + "?type=getdomainlist", ua=C.UA_V7,
                                  cookies=C.DOMAIN_COOKIE.format(domain_id=domain_id))
@@ -163,7 +172,7 @@ class SslVpnSession:
                     if chosen:
                         self._log(f"domain: {chosen.name} -> {chosen.url}")
                         login_url = chosen.url or login_url
-            except Exception as exc:  # domain list is best-effort
+            except (HTTPError, OSError, ValueError) as exc:  # best-effort
                 self._log(f"domain list skipped: {exc}")
 
         svpnginfo = conn.cookies.get(C.SESSION_COOKIE)
@@ -189,7 +198,13 @@ class SslVpnSession:
             self._log("warning: no svpnginfo cookie after login")
         self._log("authentication OK")
 
-        # 6) optional EAD host-check ack
+        # 6) optional kick-old: if this user already has a session online,
+        #    ask the gateway to kick it (PROTOCOL.md §3.8). Best-effort:
+        #    any failure here must never fail an otherwise-good login.
+        if self.opts.kick_old:
+            self._kick_old(conn, gw)
+
+        # 7) optional EAD host-check ack
         if self.opts.ead:
             conn.post(_path_of(gw.challenge_url), b"hostcheckresult=&ActXisIns=1",
                       ua=C.UA_V7, cookies=True,
@@ -215,7 +230,7 @@ class SslVpnSession:
         from . import captcha as cap
         try:
             _w, _h, rows = cap.decode_bmp(image)
-        except Exception:
+        except ValueError:
             return
         sys.stderr.write("[captcha] image:\n" + cap.render_ansi(rows) + "\n")
 
@@ -301,6 +316,32 @@ class SslVpnSession:
                                        f"https://{self.opts.host}{_path_of(gw.login_url)}")])
             result = P.parse_login_result(resp.text)
         return result
+
+    def _kick_old(self, conn: Connection, gw: P.GatewayInfo) -> None:
+        """Kick an existing session for this user (PROTOCOL.md §3.8).
+
+        `GET /svpn/olduser_info.cgi?svpnlang=cn` returns a JS array
+        (``var arrOldUserInfo=new Array(...)``); if it names an online
+        session, `GET .../kickolduser.cgi?OldUserID=<old>&NewUserID=<old>
+        &IsKick=1&svpnlang=cn` asks the gateway to drop it. Entirely
+        best-effort: failures are logged and ignored.
+        """
+        try:
+            resp = conn.get(C.PATH_OLDUSER, ua=C.UA_V7, cookies=True)
+            old_ids = _parse_old_user_ids(resp.text)
+            if not old_ids:
+                self._log("kick-old: no existing session reported; nothing to kick")
+                return
+            old = old_ids[0]
+            self._log(f"kick-old: kicking existing session id {old!r}")
+            from urllib.parse import quote
+            path = C.PATH_KICK.format(old=quote(old, safe=""),
+                                       new=quote(old, safe=""))
+            conn.get(path, ua=C.UA_V7, cookies=True,
+                     headers=[("Referer",
+                               f"https://{self.opts.host}{_path_of(gw.login_url)}")])
+        except (HTTPError, OSError, ValueError) as exc:
+            self._log(f"kick-old skipped (ignored): {exc}")
 
     # -- phase: tunnel -----------------------------------------------------
     def open_tunnel(self) -> tuple[Tunnel, NetworkConfig]:
@@ -392,16 +433,35 @@ class SslVpnSession:
                 self.auth.conn.get(self.auth.gateway.logout_url, ua=C.UA_V7,
                                    cookies=True)
                 self._log("logged out")
-            except Exception as exc:
+            except (HTTPError, OSError, ValueError) as exc:
                 self._log(f"logout request failed (ignored): {exc}")
             finally:
                 # The control channel has no purpose after logout — close it
                 # here so library users don't leak a fd/TLS state per session.
-                # (Idempotent: Connection.close() is safe to call twice.)
                 try:
                     self.auth.conn.close()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - teardown must not raise
+                    self._log(f"control close failed (ignored): {exc}")
+
+
+def _parse_old_user_ids(text: str) -> list[str]:
+    """Extract session ids from an ``arrOldUserInfo`` JS array body.
+
+    Firmwares emit the array with quoted-string or bare numeric elements,
+    e.g. ``var arrOldUserInfo=new Array("12345","678");`` or
+    ``new Array(12345)``. Anything unrecognised (empty array, HTML error
+    page) yields an empty list — the caller then skips the kick.
+    """
+    import re
+    m = re.search(r"arrOldUserInfo\s*=\s*new\s+Array\(([^)]*)\)", text or "")
+    if not m:
+        return []
+    inner = m.group(1).strip()
+    if not inner:
+        return []
+    ids = re.findall(r'"([^"]*)"|\'([^\']*)\'|(\d+)', inner)
+    return [next(g for g in groups if g) for groups in ids
+            if any(groups)]
 
 
 def _is_verify_error(result: P.LoginResult) -> bool:

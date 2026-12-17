@@ -102,6 +102,7 @@ void Dot1xProtocol::connectWith(const Profile& profile) {
         return;
     }
     m_iface = profile.iface;
+    m_disconnecting = false;
     m_profile = profile;      // remember it so we can apply the IP mode post-auth
 
     QString bin = QStandardPaths::findExecutable(QStringLiteral("minieap"));
@@ -211,7 +212,22 @@ void Dot1xProtocol::onReadyRead() {
         emit logLine(line);
 
         const auto lower = line.toLower();
-        if (lower.contains(QStringLiteral("success")) ||
+        // Failure first: "unsuccessful" contains "success", and supplicants
+        // print lines like "authentication unsuccessful" — testing success
+        // first would mark a rejected login Connected.
+        const bool failed = lower.contains(QStringLiteral("unsuccessful")) ||
+                            lower.contains(QStringLiteral("failure")) ||
+                            lower.contains(QStringLiteral("failed")) ||
+                            lower.contains(QStringLiteral("rejected")) ||
+                            lower.contains(QStringLiteral("eap-failure")) ||
+                            lower.contains(QStringLiteral("denied"));
+        if (failed) {
+            emit errorOccurred(tr("802.1X authentication rejected by the switch: %1 "
+                                   "(wrong username/password, wrong auth mode, or the "
+                                   "port is not 802.1X-enabled)").arg(line.trimmed()));
+            setState(ConnectionState::Failed);
+            m_password.clear();
+        } else if (lower.contains(QStringLiteral("success")) ||
             lower.contains(QStringLiteral("authenticated")) ||
             lower.contains(QStringLiteral("eap-success"))) {
             if (state() != ConnectionState::Connected) {
@@ -228,14 +244,6 @@ void Dot1xProtocol::onReadyRead() {
                 m_statsTimer->start();
             }
             setState(ConnectionState::Connected);
-            m_password.clear();
-        } else if (lower.contains(QStringLiteral("failure")) ||
-                   lower.contains(QStringLiteral("rejected")) ||
-                   lower.contains(QStringLiteral("eap-failure"))) {
-            emit errorOccurred(tr("802.1X authentication rejected by the switch: %1 "
-                                  "(wrong username/password, wrong auth mode, or the "
-                                  "port is not 802.1X-enabled)").arg(line.trimmed()));
-            setState(ConnectionState::Failed);
             m_password.clear();
         } else if (lower.contains(QStringLiteral("challenge")) ||
                    lower.contains(QStringLiteral("request"))) {
@@ -258,7 +266,12 @@ void Dot1xProtocol::onFinished(int exitCode, int /*exitStatus*/) {
     // The link is down — undo any static address we programmed for it
     // (asynchronously: same GUI-freeze reasoning as applyAsync above).
     IpConfigurator::clearAsync(m_profile, m_iface);
-    if (state() == ConnectionState::Connected && exitCode == 0) {
+    if (m_disconnecting) {
+        // User-initiated teardown: the supplicant's non-zero exit (SIGTERM)
+        // is expected, not an auth failure.
+        m_disconnecting = false;
+        setState(ConnectionState::Disconnected);
+    } else if (state() == ConnectionState::Connected && exitCode == 0) {
         setState(ConnectionState::Disconnected);
     } else if (exitCode != 0 && state() != ConnectionState::Failed) {
         emit errorOccurred(tr("802.1X supplicant exited with code %1 before "
@@ -273,9 +286,17 @@ void Dot1xProtocol::onFinished(int exitCode, int /*exitStatus*/) {
 
 void Dot1xProtocol::disconnect() {
     if (!m_proc) return;
+    m_disconnecting = true;
     setState(ConnectionState::Disconnecting);
-    m_proc->terminate();
-    if (!m_proc->waitForFinished(3000)) m_proc->kill();
+    m_statsTimer->stop();
+    // Async: terminate now, escalate to kill from a timer — never block the
+    // GUI thread in waitForFinished(). finished() reports Disconnected.
+    auto* proc = m_proc;
+    proc->terminate();
+    QTimer::singleShot(3000, this, [this, proc] {
+        if (m_proc == proc && proc->state() != QProcess::NotRunning)
+            proc->kill();
+    });
 }
 
 } // namespace inode

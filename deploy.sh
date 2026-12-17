@@ -8,10 +8,14 @@
 #   ./deploy.sh --uninstall   # remove the system install (user data kept)
 #   ./deploy.sh --doctor      # only run the environment probe
 #   ./deploy.sh --fix-perms   # re-tighten backends/ + scripts/ (portable mode)
+#   ./deploy.sh --self-test   # smoke-test a built tree (binary, backend, perms)
+#   ./deploy.sh --version     # print the version from CMakeLists.txt
+#   ./deploy.sh --yes --local # non-interactive (automation/CI; no pm prompts)
 #
 # Env overrides:  PREFIX=/opt/inode   ./deploy.sh      (default /usr/local)
 #                 JOBS=2              ./deploy.sh      (default: nproc)
 #                 NO_DEPS=1           ./deploy.sh      (never touch the package manager)
+#                 INODE_YES=1         ./deploy.sh      (same as --yes)
 #
 # System install puts the GUI in $PREFIX/bin, helpers + policy where the polkit
 # rules expect them (/usr/libexec/iNodeClient-Qt, /usr/share/polkit-1/actions),
@@ -35,8 +39,15 @@ say()  { printf '%b\n' "$2$1$C_RESET"; }
 die()  { printf '%b\n' "${C_RED}✗ $1${C_RESET}" >&2; exit 1; }
 
 usage() {
-    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    # Print the header comment block (robust to the block growing).
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' \
+        "${BASH_SOURCE[0]}"
     exit "${1:-0}"
+}
+
+app_version() {
+    sed -n 's/^project(iNodeClient-Qt VERSION \([0-9][0-9.]*\).*/\1/p' \
+        "$HERE/CMakeLists.txt" | head -n 1
 }
 
 SUDO=""
@@ -101,14 +112,20 @@ check_ownership() {
     local p
     for p in "$HERE/build" "$HERE/bin" "$HERE/backends" "$HERE/scripts"; do
         [ -e "$p" ] || continue
-        if find "$p" ! -user "$me" -print -quit 2>/dev/null | grep -q .; then foreign+=("$p"); fi
+        # (command substitution, not a grep pipeline: `grep -q` under
+        # pipefail can race find's SIGPIPE and misreport the result)
+        if [ -n "$(find "$p" ! -user "$me" -print -quit 2>/dev/null)" ]; then
+            foreign+=("$p")
+        fi
     done
     [ ${#foreign[@]} -gt 0 ] || return 0
     say "→ Files not owned by you in: ${foreign[*]} (leftovers from 'sudo ./deploy.sh'?)" "$C_YELLOW"
     [ -n "$SUDO" ] || die "cannot fix ownership without sudo — run: chown -R $(id -un) '$HERE' as root"
-    $SUDO chown -R "$me:$(id -g)" "${foreign[@]}" \
-        && say "  ownership restored to $(id -un)" "$C_GREEN" \
-        || die "could not chown ${foreign[*]}"
+    if $SUDO chown -R "$me:$(id -g)" "${foreign[@]}"; then
+        say "  ownership restored to $(id -un)" "$C_GREEN"
+    else
+        die "could not chown ${foreign[*]}"
+    fi
 }
 RESTORE_OWNER=""
 restore_ownership() {
@@ -145,6 +162,43 @@ doctor() {
     [ -n "$exe" ] && [ -x "$exe" ] || die "no built binary found — run ./deploy.sh (or --local) first"
     run_cli "$exe" --doctor
     exit $?
+}
+
+# -------------------------------------------------------------- self-test
+# Smoke-test a built tree without touching the system: binary answers
+# --version/--doctor headless, the Python backend imports and shows help,
+# every shell script parses, and the backend tree is not group/other-writable
+# (the root helper would refuse it). Used by CI and after manual builds.
+self_test() {
+    local exe="$BIN"
+    [ -x "$exe" ] || exe="$HERE/build/iNodeClient-Qt"
+    [ -x "$exe" ] || exe="$PREFIX/bin/iNodeClient-Qt"
+    [ -x "$exe" ] || exe="$(command -v iNodeClient-Qt 2>/dev/null || true)"
+    [ -n "$exe" ] && [ -x "$exe" ] || \
+        die "no built binary found — run ./deploy.sh --build-only (or --local) first"
+    command -v python3 >/dev/null 2>&1 || die "python3 not found on PATH"
+    local fail=0
+    say "→ binary --version:" "$C_YELLOW"
+    run_cli "$exe" --version || fail=1
+    say "→ binary --doctor:" "$C_YELLOW"
+    run_cli "$exe" --doctor || fail=1
+    say "→ python backend import + --help:" "$C_YELLOW"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 PYTHONPATH="$HERE/backends" \
+        python3 -c "import h3csvpn; print('h3csvpn', h3csvpn.__version__)" || fail=1
+    PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 PYTHONPATH="$HERE/backends" \
+        python3 -m h3csvpn --help >/dev/null || fail=1
+    say "→ shell syntax:" "$C_YELLOW"
+    bash -n "$HERE/deploy.sh" "$HERE/iNode-VPN.sh" "$HERE/svpn-connect.sh" \
+        "$HERE"/scripts/* || fail=1
+    if [ -n "$(find "$HERE/backends/h3csvpn" -perm /022 -print -quit 2>/dev/null)" ]; then
+        say "✗ backends/h3csvpn is group/other-writable — run ./deploy.sh --fix-perms" "$C_RED"
+        fail=1
+    fi
+    if [ "$fail" -eq 0 ]; then
+        say "✓ self-test passed" "$C_GREEN"
+    else
+        die "self-test FAILED — see the ✗ lines above and docs/TROUBLESHOOTING.md"
+    fi
 }
 
 # ----------------------------------------------------------------- packages
@@ -191,12 +245,17 @@ missing_build_deps() {
 pm_install_each() {
     local p
     for p in "$@"; do
-        case "$PKG" in
+        if case "$PKG" in
             apt)    $SUDO apt-get install -y -qq --no-install-recommends "$p" >/dev/null 2>&1 ;;
             dnf)    $SUDO dnf install -y -q "$p" >/dev/null 2>&1 ;;
             pacman) $SUDO pacman -S --needed --noconfirm "$p" >/dev/null 2>&1 ;;
             zypper) $SUDO zypper --non-interactive install "$p" >/dev/null 2>&1 ;;
-        esac && say "    + $p" "$C_GREEN" || say "    - $p (not available, skipped)" "$C_YELLOW"
+        esac
+        then
+            say "    + $p" "$C_GREEN"
+        else
+            say "    - $p (not available, skipped)" "$C_YELLOW"
+        fi
     done
 }
 
@@ -210,29 +269,29 @@ install_deps() {
         apt)
             $SUDO apt-get update -qq
             $SUDO apt-get install -y --no-install-recommends \
-                build-essential cmake pkg-config qt6-base-dev python3
+                build-essential cmake pkg-config qt6-base-dev python3 iproute2
             say "  optional extras:" "$C_YELLOW"
-            pm_install_each qt6-tools-dev qt6-tools-dev-tools libxcb-cursor0 \
+            pm_install_each ninja-build qt6-tools-dev qt6-tools-dev-tools libxcb-cursor0 \
                 tesseract-ocr polkitd pkexec policykit-1 \
                 libkf6wallet-dev libkf6config-dev libkf6i18n-dev libkf6coreaddons-dev
             ;;
         dnf)
-            $SUDO dnf install -y gcc-c++ make cmake pkgconf-pkg-config qt6-qtbase-devel python3
+            $SUDO dnf install -y gcc-c++ make cmake pkgconf-pkg-config qt6-qtbase-devel python3 iproute
             say "  optional extras:" "$C_YELLOW"
-            pm_install_each qt6-linguist xcb-util-cursor tesseract polkit \
+            pm_install_each ninja-build qt6-linguist xcb-util-cursor tesseract polkit \
                 kf6-kwallet-devel kf6-kconfig-devel kf6-ki18n-devel kf6-kcoreaddons-devel
             ;;
         pacman)
-            $SUDO pacman -Sy --needed --noconfirm base-devel cmake pkgconf qt6-base python
+            $SUDO pacman -Sy --needed --noconfirm base-devel cmake pkgconf qt6-base python iproute2
             say "  optional extras:" "$C_YELLOW"
-            pm_install_each qt6-tools xcb-util-cursor tesseract tesseract-data-eng polkit \
+            pm_install_each ninja qt6-tools xcb-util-cursor tesseract tesseract-data-eng polkit \
                 kwallet kconfig ki18n kcoreaddons
             ;;
         zypper)
             $SUDO zypper --non-interactive install gcc-c++ make cmake pkgconf-pkg-config \
-                qt6-base-devel python3
+                qt6-base-devel python3 iproute2
             say "  optional extras:" "$C_YELLOW"
-            pm_install_each qt6-linguist-devel libxcb-cursor0 tesseract-ocr polkit \
+            pm_install_each ninja qt6-linguist-devel libxcb-cursor0 tesseract-ocr polkit \
                 kf6-kwallet-devel kf6-kconfig-devel kf6-ki18n-devel kf6-kcoreaddons-devel
             ;;
     esac
@@ -262,8 +321,39 @@ build() {
             rm -rf "$HERE/build"
         fi
     fi
-    say "→ Configuring (RelWithDebInfo)" "$C_YELLOW"
-    cmake -S "$HERE" -B "$HERE/build" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    # Paths containing parentheses (e.g. a browser-downloaded
+    # "iNode-VPN-main (1)" folder) break CMake's generated RCC rule under
+    # BOTH generators — the rule escapes spaces but not parens, so the build
+    # dies with `/bin/sh: Syntax error: "(" unexpected`. Ninja handles
+    # space-only paths, so prefer it for a fresh build dir; for parens/#
+    # there is no generator workaround — fail early with the exact fix
+    # instead of the cryptic RCC error.
+    local gen_args=() gen_name="make (default)"
+    if [ ! -f "$HERE/build/CMakeCache.txt" ] && command -v ninja >/dev/null 2>&1; then
+        gen_args=(-G Ninja)
+        gen_name="Ninja"
+    elif [ -f "$HERE/build/CMakeCache.txt" ]; then
+        gen_name="$(sed -n 's/^CMAKE_GENERATOR:INTERNAL=//p' "$HERE/build/CMakeCache.txt" | head -n 1)"
+    fi
+    local needs_plain_path=0
+    # (quoted literals: a bare ( inside [[ == ]] is a bash syntax error)
+    case "$HERE" in
+        *"("*|*")"*|*"#"*) needs_plain_path=1 ;;
+    esac
+    if [ "$gen_name" != "Ninja" ] && [[ "$HERE" == *[[:space:]]* ]]; then
+        needs_plain_path=1
+    fi
+    if [ "$needs_plain_path" = "1" ]; then
+        die "checkout path '$HERE' contains characters (parentheses/spaces) that CMake's
+generated build rules cannot handle — the build would die in the RCC step with
+'/bin/sh: Syntax error: \"(\" unexpected'. Fix (pick one):
+  • move the folder to a plain path, e.g. ~/src/iNode-VPN, then run ./deploy.sh there; or
+  • symlink it to a plain path:  ln -sfn \"$HERE\" ~/iNode-VPN && cd ~/iNode-VPN && ./deploy.sh
+  (space-only paths also work if you install ninja: sudo apt install ninja-build)"
+    fi
+    say "→ Configuring (RelWithDebInfo, generator: $gen_name)" "$C_YELLOW"
+    cmake -S "$HERE" -B "$HERE/build" ${gen_args[@]+"${gen_args[@]}"} \
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo \
           -DINODE_HELPER_DIR="$HELPER_DIR" -DCMAKE_INSTALL_PREFIX="$PREFIX"
     say "→ Building ($JOBS jobs)" "$C_YELLOW"
     cmake --build "$HERE/build" -j"$JOBS"
@@ -320,17 +410,35 @@ update_sources() {
 
 # -------------------------------------------------------------------- main
 MODE="system"
-case "${1:-}" in
-    -h|--help)    usage 0 ;;
-    --uninstall)  uninstall ;;
-    --doctor)     doctor ;;
-    --fix-perms)  fix_perms; say "✓ permissions tightened on backends/ and scripts/" "$C_GREEN"; exit 0 ;;
-    --local)      MODE="local" ;;
-    --build-only) MODE="build" ;;
-    --update)     MODE="update" ;;
-    "")           MODE="system" ;;
-    *)            say "unknown option: $1" "$C_RED"; usage 1 ;;
-esac
+ASSUME_YES="${INODE_YES:-0}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help)    usage 0 ;;
+        --version|-V)
+            printf 'iNodeClient-Qt deploy.sh %s (app version from CMakeLists.txt)\n' \
+                "$(app_version || echo unknown)"
+            exit 0 ;;
+        --yes)        ASSUME_YES=1 ;;
+        --uninstall)  uninstall ;;
+        --doctor)     doctor ;;
+        --fix-perms)  fix_perms; say "✓ permissions tightened on backends/ and scripts/" "$C_GREEN"; exit 0 ;;
+        --self-test)  MODE="selftest" ;;
+        --local)      MODE="local" ;;
+        --build-only) MODE="build" ;;
+        --update)     MODE="update" ;;
+        *)            say "unknown option: $1" "$C_RED"; usage 1 ;;
+    esac
+    shift
+done
+if [ "$ASSUME_YES" = "1" ]; then
+    # Automation/CI: package managers must never block on a prompt.
+    export DEBIAN_FRONTEND=noninteractive
+    say "→ non-interactive mode (--yes)" "$C_YELLOW"
+fi
+if [ "$MODE" = "selftest" ]; then
+    self_test
+    exit 0
+fi
 
 if [ "$MODE" = "update" ]; then
     update_sources

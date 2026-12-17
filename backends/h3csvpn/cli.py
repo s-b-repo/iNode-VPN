@@ -14,7 +14,7 @@ from .config import Settings, config_path
 from .httpclient import HTTPError
 from .session import SslVpnSession, Credentials, Options, AuthError
 from .transport import TLSConfig
-from .tunnel import Tunnel, TunnelClosed
+from .tunnel import TunnelClosed
 from . import vnic as vnic_mod
 
 
@@ -65,6 +65,9 @@ def _build_parser() -> argparse.ArgumentParser:
                      "(firmware variant; default is cleartext-in-TLS)")
     adv.add_argument("--ead", action="store_true",
                      help="send an empty EAD host-check result after login")
+    adv.add_argument("--kick-old", action="store_true",
+                     help="kick an existing session for this user after login "
+                          "(gateway concurrent-session limit)")
     adv.add_argument("--ifname", default=C.IFNAME_TEMPLATE,
                      help="TUN interface name template")
     adv.add_argument("--split-tunnel", action="store_true",
@@ -79,21 +82,50 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _split_host(gateway: str, default_port: int) -> tuple[str, int]:
+    """Split ``host[:port]`` (incl. bracketed IPv6) with strict validation.
+
+    Whitespace/control characters are rejected (not silently stripped) so a
+    crafted gateway string cannot smuggle HTTP headers, and the port must be
+    a real TCP port — otherwise the failure surfaces later as an opaque
+    socket/overflow error instead of a usage error.
+    """
+    if not gateway or any(c.isspace() or ord(c) < 0x20 for c in gateway):
+        raise ValueError(f"invalid gateway {gateway!r}: empty or contains whitespace")
     if gateway.startswith(("http://", "https://")):
         from urllib.parse import urlsplit
         sp = urlsplit(gateway)
-        return sp.hostname or gateway, sp.port or default_port
-    if ":" in gateway and gateway.count(":") == 1:
-        h, _, port = gateway.partition(":")
-        # Reject CR/LF in hostname to prevent HTTP header injection
-        h = h.replace("\r", "").replace("\n", "")
-        if not h:
+        if not sp.hostname:
             raise ValueError(f"empty host in {gateway!r}")
-        return h, int(port)
-    gw = gateway.replace("\r", "").replace("\n", "")
-    if not gw:
-        raise ValueError(f"empty host in {gateway!r}")
-    return gw, default_port
+        try:
+            url_port = sp.port
+        except ValueError:
+            raise ValueError(f"invalid port in {gateway!r}") from None
+        host, port = sp.hostname, url_port or default_port
+    elif gateway.startswith("["):  # bracketed IPv6, optional :port
+        host, sep, rest = gateway[1:].partition("]")
+        if not sep or not host:
+            raise ValueError(f"invalid bracketed IPv6 gateway {gateway!r}")
+        port = default_port
+        if rest:
+            if not rest.startswith(":"):
+                raise ValueError(f"invalid gateway {gateway!r}: unexpected {rest!r}")
+            try:
+                port = int(rest[1:])
+            except ValueError:
+                raise ValueError(f"invalid port in {gateway!r}") from None
+    elif gateway.count(":") == 1:
+        host, _, port_s = gateway.partition(":")
+        if not host:
+            raise ValueError(f"empty host in {gateway!r}")
+        try:
+            port = int(port_s)
+        except ValueError:
+            raise ValueError(f"invalid port in {gateway!r}") from None
+    else:
+        host, port = gateway, default_port
+    if not 1 <= port <= 65535:
+        raise ValueError(f"port out of range (1-65535) in {gateway!r}")
+    return host, port
 
 
 def main(argv=None) -> int:
@@ -151,11 +183,14 @@ def main(argv=None) -> int:
     settings = Settings.load()
     changed = False
     if args.auto_captcha is not None:
-        settings.auto_captcha = args.auto_captcha; changed = True
+        settings.auto_captcha = args.auto_captcha
+        changed = True
     if args.show_captcha is not None:
-        settings.show_captcha = args.show_captcha; changed = True
+        settings.show_captcha = args.show_captcha
+        changed = True
     if args.captcha_retries is not None:
-        settings.captcha_retries = max(1, args.captcha_retries); changed = True
+        settings.captcha_retries = max(1, args.captcha_retries)
+        changed = True
     if changed:
         settings.save()
         sys.stderr.write(f"[config] saved captcha settings to {config_path()} "
@@ -164,7 +199,7 @@ def main(argv=None) -> int:
                          f"show_captcha={settings.show_captcha})\n")
 
     opts = Options(host=host, port=port, language=args.language, mac=args.mac,
-                   tls=tls, rsa_pubkey=rsa, ead=args.ead,
+                   tls=tls, rsa_pubkey=rsa, ead=args.ead, kick_old=args.kick_old,
                    auto_captcha=settings.auto_captcha,
                    captcha_retries=settings.captcha_retries,
                    show_captcha=settings.show_captcha)
@@ -176,9 +211,11 @@ def main(argv=None) -> int:
         import binascii
         from .spa import SpaConfig
         def _unhex(s: str) -> bytes:
-            return binascii.unhexlify(s.replace(":", "").replace(" ", "")) if s else b""
+            cleaned = s.replace(":", "").replace(" ", "")
+            return binascii.unhexlify(cleaned) if cleaned else b""
         try:
-            ports = tuple(int(p) for p in os.environ.get("H3C_SPA_PORTS", "443").split(",")
+            ports_env = os.environ.get("H3C_SPA_PORTS", "443")
+            ports = tuple(int(p) for p in ports_env.split(",")
                           if p.strip()) or (C.SPA_AUTH_PORT,)
             opts.zero_trust = SpaConfig(
                 aid=_unhex(os.environ.get("H3C_SPA_AID", "")),
@@ -205,8 +242,10 @@ def main(argv=None) -> int:
             "(self-signed, expired, or wrong hostname). Either pin it:\n"
             f"      openssl s_client -connect {host}:{port} </dev/null 2>/dev/null "
             "| openssl x509 -fingerprint -sha256 -noout\n"
-            "      ... then pass --pin-sha256 <fingerprint>  (GUI: profile > Fetch pin)\n"
-            "    or pass --cafile <ca.pem>. --insecure disables verification (unsafe).\n")
+            "      ... then pass --pin-sha256 <fingerprint>  "
+            "(GUI: profile > Fetch pin)\n"
+            "    or pass --cafile <ca.pem>. "
+            "--insecure disables verification (unsafe).\n")
         return 2
     except (HTTPError, ssl.SSLError) as exc:
         sys.stderr.write(f"[x] protocol/TLS error: {exc}\n")
@@ -214,7 +253,8 @@ def main(argv=None) -> int:
     except OSError as exc:
         sys.stderr.write(f"[x] connection error: {exc}\n")
         return 2
-    except RuntimeError as exc:                    # e.g. RSA mode without 'cryptography'
+    # e.g. RSA mode without 'cryptography'
+    except RuntimeError as exc:
         sys.stderr.write(f"[x] {exc}\n")
         return 2
     except (ValueError, SyntaxError) as exc:       # unreadable/unsafe gateway XML
@@ -230,7 +270,10 @@ def main(argv=None) -> int:
 
     try:
         tun, cfg = sess.open_tunnel()
-    except (AuthError, TunnelClosed, HTTPError, ssl.SSLError) as exc:
+    except (AuthError, TunnelClosed, HTTPError, ssl.SSLError, ValueError) as exc:
+        # ValueError: e.g. FrameDecoder cap on a stalled/garbage stream
+        # encountered while reading the tunnel preamble — a setup failure,
+        # not a traceback.
         sys.stderr.write(f"[x] tunnel setup failed: {exc}\n")
         sess.logout()
         return 3

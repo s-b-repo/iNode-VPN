@@ -1,8 +1,16 @@
 cmake_minimum_required(VERSION 3.22)
-project(iNodeClient-Qt VERSION 0.3.0 LANGUAGES CXX)
+project(iNodeClient-Qt VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Opt-in strict warnings (used by CI): -DCMAKE_CXX_FLAGS="-Wall -Wextra" or
+# -DINODE_WERROR=ON. Off by default so distro/other-compiler builds are not
+# broken by warnings in Qt/KF6 headers.
+option(INODE_WERROR "Treat compiler warnings as errors (CI)" OFF)
+if(INODE_WERROR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-Wall -Wextra -Werror)
+endif()
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
@@ -167,4 +175,6 @@ install(DIRECTORY backends/h3csvpn
         FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
         DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
                               GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
-        PATTERN "__pycache__" EXCLUDE)
+        PATTERN "__pycache__" EXCLUDE
+        PATTERN ".ruff_cache" EXCLUDE
+        PATTERN ".pytest_cache" EXCLUDE)

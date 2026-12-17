@@ -9,7 +9,6 @@
 #include <QHostAddress>
 #include <QHostInfo>
 #include <QNetworkDatagram>
-#include <QNetworkInterface>
 #include <QTimer>
 #include <QUdpSocket>
 #include <QtEndian>
@@ -100,21 +99,6 @@ static QByteArray buildHeader(quint8 type, quint8 authType, quint16 serial, quin
     return h;
 }
 
-// The 6-byte hardware address of an interface, for the H3C user-mac TLV.
-static QByteArray macFromIface(const QString& iface) {
-    QByteArray out;
-    const auto all = QNetworkInterface::allInterfaces();
-    for (const auto& i : all) {
-        if (!iface.isEmpty() && i.name() != iface) continue;
-        const QStringList parts = i.hardwareAddress().split(QLatin1Char(':'),
-                                                            Qt::SkipEmptyParts);
-        if (parts.size() != 6) continue;
-        for (const QString& b : parts) out.append(char(b.toUInt(nullptr, 16)));
-        break;
-    }
-    return out;
-}
-
 static QByteArray userIpFromLocal(const QString& iface) {
     const QString ip = iface.isEmpty() ? QString() : netutil::primaryIpv4(iface);
     const QHostAddress a(ip.isEmpty() ? QStringLiteral("0.0.0.0") : ip);
@@ -176,7 +160,6 @@ void PortalProtocol::connectWith(const Profile& profile) {
     }
     m_dialect = profile.portalDialect;
     if (m_dialect == 1) {
-        m_userMac = macFromIface(profile.iface);
         Logger::instance().info(tr(
             "Portal: H3C proprietary dialect (experimental, untested) — single-shot "
             "LOGIN_REQUEST (0x64) with H3C attributes. The anti-track hash challenge "
@@ -403,7 +386,12 @@ void PortalProtocol::sendH3cLogin() {
     quint8 attrNum = 0;
     const auto add = [&](quint8 t, const QByteArray& v) { appendAttr(attrs, t, v); ++attrNum; };
 
-    // Observed login attribute order: 0x21 → 0x67 → 0x68 → 0x65 → 0x66 → 0x71.
+    // Observed login attribute order (recovered): 0x21 → 0x67 → 0x68 → 0x65 →
+    // 0x66 → 0x38 → 0x71. We omit 0x38 (ENCRYPT_ENABLE): its value encoding was
+    // not recovered, and guessing a byte here risks worse than omitting the
+    // attribute. BAS_IP (0x0A) is NOT a login attribute — it carries the
+    // access server's IP, which we do not know, so it is not sent either
+    // (it is still sent in heartbeat/logout, as before).
     // The 0x21 relay blob is a base64 product-version/ip-config struct; we send
     // a minimal client-version marker (full struct layout is UNCONFIRMED).
     add(H3C_ATTR_RELAY,      QByteArrayLiteral("iNodeClient-Qt").toBase64());
@@ -411,7 +399,6 @@ void PortalProtocol::sendH3cLogin() {
     add(H3C_ATTR_PUBLIC_IP,  ipBlob16(m_userIp));
     add(H3C_ATTR_USER_NAME,  m_user.toUtf8());
     add(H3C_ATTR_PASSWORD,   m_pass.toUtf8());          // PAP: plaintext (inside trusted net)
-    add(H3C_ATTR_BAS_IP,     m_userIp);                 // best-effort: our own IP as BAS hint
     QByteArray ts(4, '\0');
     qToBigEndian<quint32>(static_cast<quint32>(QDateTime::currentSecsSinceEpoch()),
                           reinterpret_cast<uchar*>(ts.data()));
@@ -490,13 +477,30 @@ void PortalProtocol::replyH3cHashChallenge(const QByteArray& data) {
         "exact digest not recovered)."));
 }
 
+static bool hasAuthAttr(const QByteArray& data, quint8 want) {
+    int off = 32;
+    while (off + 2 <= data.size()) {
+        const quint8 t = static_cast<quint8>(data.at(off));
+        const quint8 l = static_cast<quint8>(data.at(off + 1));
+        if (l < 2 || off + l > data.size()) break;
+        if (t == want) return true;
+        off += l;
+    }
+    return false;
+}
+
 void PortalProtocol::handleH3cPacket(const QByteArray& data) {
     const quint8 type = static_cast<quint8>(data.at(1));
     const quint8 err  = static_cast<quint8>(data.at(14));
     if (m_watchdog) m_watchdog->stop();
 
-    if (type == H3C_HASH_RESPONSE - 1 || type == H3C_HASH_RESPONSE) {
-        // Some builds use 0x79 for HASH_REQUEST; the 0x82 attr is the tell.
+    // The anti-track challenge is identified by the 0x82 hash-key attribute
+    // itself — the server's opcode for it was not recovered (only the
+    // client→server HASH_RESPONSE=0x7A builder is hardcoded in the binary),
+    // so detecting by guessed opcode (0x79/0x7A) would misfire on a genuine
+    // LOGIN_RESPONSE (0x65) carrying a hash key, and vice versa. Scan attrs
+    // first; accept the opcode guesses only as a fallback.
+    if (hasAuthAttr(data, H3C_ATTR_HASH_KEY)) {
         replyH3cHashChallenge(data);
         return;
     }

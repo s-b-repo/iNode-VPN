@@ -1,0 +1,63 @@
+name: Bug report
+description: Something does not work — include the exact message and your environment.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please **never paste real passwords, SPA keys,
+        profile exports with secrets, or gateway credentials** — redact them.
+
+        First, check [docs/TROUBLESHOOTING.md](../../docs/TROUBLESHOOTING.md):
+        it lists every message this client can produce, with the fix.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: The exact error/window message, and what you expected instead.
+      placeholder: |
+        e.g. `./svpn-connect.sh gw:443 alice` prints
+        `[x] protocol/TLS error: ...` but auth-only works.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. `./deploy.sh --local` (or system install?)
+        2. Protocol / profile type (SSL VPN / 802.1X / ...)
+        3. Exact command or GUI actions
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions (required for diagnosis)
+      description: Output of `./deploy.sh --version` and `./deploy.sh --doctor` (redact paths/usernames if you wish).
+      placeholder: "deploy.sh 0.3.0; run --doctor and paste it"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: Distro + version, desktop/session (X11/Wayland/headless), Python and Qt versions from --doctor.
+      placeholder: "Kali 2026.1, KDE/Wayland, Python 3.13"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log excerpts
+      description: GUI log pane, backend `-v` output, or `journalctl --user` lines. Redact secrets/tokens/hostnames you do not want public.
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Gateway model/firmware if known (SSLVPN-Gateway/7.0 etc.), whether auth-only works, whether a live/real gateway or a test one.
+    validations:
+      required: false

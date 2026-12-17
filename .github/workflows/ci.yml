@@ -18,12 +18,23 @@ jobs:
         with: { python-version: '3.11' }
 
       - name: Install test deps
-        run: pip install defusedxml cryptography pytest
+        run: pip install defusedxml cryptography pytest ruff
 
       - name: Import check (h3csvpn backend)
         run: |
           PYTHONPATH=backends python -c "import h3csvpn; print('h3csvpn', h3csvpn.__version__ if hasattr(h3csvpn,'__version__') else 'imports OK')"
           PYTHONPATH=backends python -m h3csvpn --help > /dev/null
+
+      - name: Lint (ruff, rules in backends/h3csvpn/pyproject.toml)
+        run: ruff check --config backends/h3csvpn/pyproject.toml backends/h3csvpn tests
+
+      - name: Unit tests
+        run: python -m pytest tests -q
+
+      - name: Shell lint (shellcheck)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck deploy.sh iNode-VPN.sh svpn-connect.sh scripts/*
 
   # ── C++ build + smoke test (Linux) ────────────────────────────────────
   build-linux:
@@ -39,8 +50,8 @@ jobs:
             qt6-base-dev qt6-tools-dev \
             cmake g++ pkg-config
 
-      - name: CMake configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: CMake configure (warnings as errors)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DINODE_WERROR=ON
 
       - name: Build
         run: cmake --build build -j$(nproc)
@@ -49,6 +60,9 @@ jobs:
         run: |
           ./build/iNodeClient-Qt --version
           ./build/iNodeClient-Qt --doctor
+
+      - name: deploy.sh self-test (binary + backend + shell + perms)
+        run: ./deploy.sh --self-test
 
       - name: Staged install (validates CMake install rules)
         run: DESTDIR="$PWD/stage" cmake --install build --prefix /usr/local && find stage -type f | sort

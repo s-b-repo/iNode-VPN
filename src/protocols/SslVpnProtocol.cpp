@@ -16,7 +16,8 @@
 
 namespace inode {
 
-SslVpnProtocol::SslVpnProtocol(QObject* parent) : IProtocol(parent) {
+SslVpnProtocol::SslVpnProtocol(QObject* parent, ProtocolKind kind)
+    : IProtocol(parent), m_kind(kind) {
     m_statsTimer = new QTimer(this);
     m_statsTimer->setInterval(2000);
     connect(m_statsTimer, &QTimer::timeout, this, &SslVpnProtocol::pollStats);
@@ -64,23 +65,34 @@ QString SslVpnProtocol::helperPath() {
 }
 
 bool SslVpnProtocol::buildHelperInvocation(const QStringList& helperArgs,
-                                           QString* launcher, QStringList* full) const {
+                                           QString* launcher, QStringList* full,
+                                           const QStringList& preserveEnv) const {
     const QString helper = helperPath();
     if (geteuid() == 0) {
         *launcher = helper;
         *full = helperArgs;
         return true;
     }
+    // pkexec/sudo strip the caller's environment by default. The SDP/SPA
+    // variables (H3C_SPA_*) are set on this process via QProcessEnvironment
+    // and read by the backend after the helper execs it — without explicit
+    // preservation they silently vanish and the knock never happens.
+    const QString preserve = preserveEnv.isEmpty()
+        ? QString()
+        : QStringLiteral("--preserve-env=") + preserveEnv.join(QLatin1Char(','));
     const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
     if (!pkexec.isEmpty()) {
         *launcher = pkexec;
         *full = QStringList{} << helper << helperArgs;
+        if (!preserve.isEmpty()) full->prepend(preserve);
         return true;
     }
     const QString sudo = QStandardPaths::findExecutable(QStringLiteral("sudo"));
     if (!sudo.isEmpty()) {
         *launcher = sudo;
-        *full = QStringList{} << QStringLiteral("-n") << helper << helperArgs;
+        *full = QStringList{} << QStringLiteral("-n");
+        if (!preserve.isEmpty()) *full << preserve;
+        *full << helper << helperArgs;
         return true;
     }
     return false;
@@ -172,6 +184,10 @@ void SslVpnProtocol::connectWith(const Profile& profile) {
     if (profile.sslvpnEadHostcheck)
         py << QStringLiteral("--ead");
 
+    // Kick an existing session for this user (concurrent-login limit).
+    if (profile.sslvpnKickOld)
+        py << QStringLiteral("--kick-old");
+
     // Zero-Trust / SDP single-packet-authorization knock before connecting.
     // The SPA key is sensitive and must not appear in argv/ps, so it travels
     // in the environment (applied to m_proc once created below).
@@ -206,7 +222,12 @@ void SslVpnProtocol::connectWith(const Profile& profile) {
 
     QString launcher;
     QStringList full;
-    if (!buildHelperInvocation(helperArgs, &launcher, &full)) {
+    const QStringList spaPreserve = profile.sslvpnSpaKey.isEmpty()
+        ? QStringList{}
+        : QStringList{QStringLiteral("H3C_SPA_KEY"),
+                      QStringLiteral("H3C_SPA_AID"),
+                      QStringLiteral("H3C_SPA_PORTS")};
+    if (!buildHelperInvocation(helperArgs, &launcher, &full, spaPreserve)) {
         emit errorOccurred(tr(
             "Need root to create the VPN tunnel device, but neither pkexec nor "
             "sudo is available. Install polkit, or run the client as root."));

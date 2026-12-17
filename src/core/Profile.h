@@ -85,7 +85,7 @@ struct Profile {
 
     // ---- Portal ----
     QString      portalSecret;                // shared secret; often "h3c" or "huawei3com"
-    int          portalDialect  = 0;          // 0=standard GB/T 28181, 1=H3C TLV (not yet impl.)
+    int          portalDialect  = 0;          // 0=standard GB/T 28181, 1=H3C proprietary (experimental)
 
     // ---- SSL VPN ----
     QString      sslvpnUrl;
@@ -95,6 +95,7 @@ struct Profile {
                                               // (secure way to trust a self-signed
                                               // gateway; overrides trust mode)
     bool         sslvpnEadHostcheck = false;  // send the EAD host-check ack (-> --ead)
+    bool         sslvpnKickOld = false;       // kick existing session for this user (-> --kick-old)
     // Zero-Trust / SDP single-packet-authorization knock (hex key/AID from an
     // SDP enrollment; when a key is set the client knocks before connecting).
     QString      sslvpnSpaKey;

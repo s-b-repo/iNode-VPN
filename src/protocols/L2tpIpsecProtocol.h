@@ -50,6 +50,7 @@ private:
 
     QUuid   m_profileId;
     QString m_connName;
+    bool    m_disconnecting = false;  // user teardown: suppress bring-up callbacks
     QTimer* m_statsTimer = nullptr;
     QProcess* m_helper   = nullptr;
     QTimer* m_helperTimeout = nullptr;

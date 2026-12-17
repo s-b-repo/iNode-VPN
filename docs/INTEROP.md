@@ -1,9 +1,14 @@
 # Interop & live-gateway validation guide
 
-`h3c-svpn` is validated end-to-end against the bundled **mock gateway**. The
+The shipped unit/regression suite (`tests/` at the repo root; crypto/HOTP
+vectors, HTTP framing, frame codec, XML, config/CLI parsing, BMP caps) runs
+without any gateway. An upstream mock-gateway end-to-end suite exists but is
+**not shipped in this repo**; the backend was also validated against a live
+`SSLVPN-Gateway/7.0` during development (see [CAPTCHA.md](CAPTCHA.md)). The
 items below are the things that can only be pinned down against a **real** H3C
 gateway, plus exactly how to capture and check them. They map to
-`PROTOCOL.md` §9 (open questions / test plan).
+[PROTOCOL.md §9](PROTOCOL.md#9-open-questions--unknowns--interop-test-plan)
+(open questions / test plan).
 
 ## 1. Capture a real session (ground truth)
 
@@ -25,7 +30,7 @@ From that capture, extract and diff against this client:
 | `<password>` is the **cleartext** password (not RSA/base64) | `session._encode_password` (Addendum A) |
 | login XML field set/order for your firmware | `protocol.build_login_xml` |
 | `<private>` blob bytes (we send empty) | `crypto.make_private_blob` |
-| `macAddress` format (`AA-BB-CC-DD-EE-FF` vs `:` vs `H;`) | `--mac` / `Options.mac` |
+| `macAddress` format (`AA-BB-CC-DD-EE-FF` vs `:` vs `H;`) — we send empty unless `--mac` is set | `--mac` / `Options.mac` |
 | `language` value (`cn`/`CN`/`en`/`EN`/`1`) | `--language` |
 | domain-list fetch URL + cookie | `session.authenticate` (best-effort; adjust if it differs) |
 | `NET_EXTEND` response: HTTP preamble? then frames? param block text vs binary | `session.open_tunnel`, `tunnel.wait_netconfig` |
@@ -58,13 +63,22 @@ Every message these commands can print is explained in
    `base64(...)` in `<password>` and a public key advertised, use `--rsa-pubkey`.
 2. **`<private>` blob** — shipped empty; accepted by the gateways we modelled.
    If rejected, capture the real blob and extend `crypto.make_private_blob`.
-3. **`NET_EXTEND` framing of the param block** — we read it as a `type=3/sub=2`
-   frame whose payload is the `KEY:value` text block. Some firmwares may send the
-   block as the HTTP body before frames begin; `open_tunnel` should be checked
-   against your capture (see `PROTOCOL.md` §6.5, OQ#4).
-4. **SPA HOTP digit count** — 6 by default; if a Zero-Trust knock is rejected,
-   try `SpaConfig(digits=5)` (`PROTOCOL.md` §5.6, OQ#6).
-5. **macAddress / language formatting** — defaults `AA-BB-CC-DD-EE-FF` / `cn`.
+3. **`NET_EXTEND` framing of the param block** — all three observed forms are
+   handled: the block as `type=3/sub=2` frame payload, as the HTTP body after
+   the preamble, and (the live `SSLVPN-Gateway/7.0`) in the HTTP **response
+   headers** with `Content-Length: 0` (`session._read_tunnel_preamble`). Check
+   `open_tunnel` against your capture if a firmware uses yet another form
+   (see `PROTOCOL.md` §6.5, OQ#4).
+4. **SPA HOTP digit count** — the shipped default is `digits=5` plus the RFC
+   4226 Luhn check digit (the 6-byte password field; `SpaConfig.digits` /
+   `SPA_HOTP_DIGITS`), and `declaredLen` is emitted native little-endian with
+   `portCount = len(ports)` per the later `onKnockUDPMsg` RE pass (see
+   `spa.py` / `PROTOCOL.md` §7.3). If a Zero-Trust knock is rejected, capture
+   the real knock and diff byte-by-byte (see `PROTOCOL.md` §5.6, OQ#6).
+5. **macAddress / language formatting** — we send an **empty** `<macAddress>`
+   unless `--mac` is given (then whatever format you pass, e.g.
+   `AA-BB-CC-DD-EE-FF`); `language` defaults to `cn` (`--language en` for
+   English). The GUI does not set a MAC, so profiles send empty too.
 
 ## 4. What is intentionally out of scope
 

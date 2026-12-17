@@ -62,7 +62,9 @@ is_ipv4() {
 [[ -n $IP ]]     || die "--ip required"
 is_ipv4 "$IP"    || die "invalid --ip"
 [[ -n $PREFIX ]] || die "--prefix required"
-[[ $PREFIX =~ ^[0-9]{1,2}$ ]] && (( 10#$PREFIX <= 32 )) || die "invalid --prefix"
+if ! [[ $PREFIX =~ ^[0-9]{1,2}$ ]] || ! (( 10#$PREFIX <= 32 )); then
+    die "invalid --prefix"
+fi
 [[ -z $GW ]] || is_ipv4 "$GW" || die "invalid --gw"
 
 # Resolve /etc/resolv.conf through symlinks first: on systemd-resolved systems

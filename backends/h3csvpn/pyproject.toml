@@ -32,11 +32,22 @@ test = ["pytest>=7", "defusedxml>=0.7", "cryptography>=3.4"]
 h3c-svpn = "h3csvpn.cli:main"
 
 [project.urls]
-Documentation = "./docs/PROTOCOL.md"
+Documentation = "https://github.com/s-b-repo/iNode-VPN/blob/main/docs/PROTOCOL.md"
+Source = "https://github.com/s-b-repo/iNode-VPN"
 
 [tool.setuptools]
 packages = ["h3csvpn"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["../../tests"]
 addopts = "-q"
+
+[tool.ruff]
+line-length = 88
+target-version = "py39"
+
+[tool.ruff.lint]
+# E/F/W/B: errors, pyflakes, warnings, bugbear. UP (pyupgrade) is left off:
+# the backend supports Python 3.9, where modern `X | None` annotations are
+# only safe behind `from __future__ import annotations` everywhere.
+select = ["E", "F", "W", "B"]

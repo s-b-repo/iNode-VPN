@@ -174,14 +174,18 @@ but still also accepts `--psk`/`--password` on argv, where they would be visible
 in `ps`/`/proc` while the root helper runs. The GUI uses the stdin path; the argv
 options remain for manual CLI use. Prefer `--secrets-stdin`.
 
-### C7 — Gateway-pushed routes/DNS (Documented)
+### C7 — Gateway-pushed routes/DNS (Documented; validation since hardened)
 
 A VPN gateway can push routes and DNS servers; in full-tunnel mode a malicious
 gateway can redirect host traffic/DNS. This is partly inherent to the VPN trust
-model. The default **split-tunnel** mode mitigates it (only the gateway's own
-subnets are routed). Route CIDRs / DNS entries are passed to `ip`/`resolv.conf`
-as argv (no shell injection), but ideally each should be regex-validated as a
-well-formed IP/CIDR before use (as `inode-ipcfg-helper` already does).
+model. GUI profiles default to **split-tunnel** (only the gateway's own subnets
+are routed; the CLI backend follows the gateway's request unless
+`--split-tunnel` is passed). Route CIDRs and DNS entries are validated as
+IP literals before use (`vnic._normalize_cidr` / `ipaddress` checks in the
+DNS programming path — keywords like `default` are refused) and passed to
+`ip`/`resolv.conf` as argv/data (no shell injection). The residual risk is
+inherent: a gateway you authenticate to is trusted to tell you where its
+traffic goes.
 
 ### C8 — L2TP helper config injection (Fixed)
 
@@ -220,8 +224,9 @@ more sensitive.
 
 **Fix:** every sync point now clamps the file to 0600 (`syncAndHarden()`), and
 write failures surface as a failed `store()` instead of a silent success.
-The GPG backend's `secrets.gpg` is written via `mkstemp` + atomic rename with
-the same 0600 clamp.
+(Historically the GPG backend's `secrets.gpg` used the same `mkstemp` +
+atomic-rename + 0600 clamp; that backend was removed in v0.3 — see the
+credential-at-rest model below.)
 
 ### C11 — IP-config helper octet validation (Fixed)
 

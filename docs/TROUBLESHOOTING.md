@@ -56,6 +56,17 @@ The package manager ran but the tool still isn't found. Usual causes:
   `CMAKE_PREFIX_PATH=/path/to/Qt/6.x/gcc_64 ./deploy.sh`.
 - Package names differ on your derivative — install manually and re-run.
 
+### `✗ checkout path '… (1) …' contains characters …` / build dies with `/bin/sh: Syntax error: "(" unexpected`
+Your checkout path contains parentheses (or `#`) — typically a
+browser-downloaded folder like `iNode-VPN-main (1)`. CMake's generated
+RCC/build rules escape spaces but **not** parentheses, so this fails under
+both the Make and Ninja generators. `deploy.sh` now detects this before
+configuring and says so. Move the folder to a plain path
+(`mv "iNode-VPN-main (1)/iNode-VPN-main" ~/iNode-VPN`) or build through a
+symlink (`ln -sfn "$PWD" ~/iNode-VPN && cd ~/iNode-VPN`), delete any stale
+`build/`, and re-run. Space-only paths need Ninja ≥ the fallback message
+says when Make is not enough (`sudo apt install ninja-build`).
+
 ### `CMake Error … Could not find a package configuration file provided by "Qt6"`
 Qt6 development files are missing or CMake can't see them. Debian/Ubuntu:
 `qt6-base-dev`; Fedora: `qt6-qtbase-devel`; Arch: `qt6-base`; openSUSE:
@@ -117,6 +128,16 @@ Portable launcher run before a build. Run the command it prints.
 ### `bash: ./deploy.sh: Permission denied`
 Exec bit lost (zip download). `bash deploy.sh` — it restores `+x` on every
 shipped script for next time.
+
+### `./deploy.sh --self-test` fails (`✗ self-test FAILED …`)
+The `✗`/failing step names the problem — work from that line:
+`no built binary found` → run `./deploy.sh --build-only` (or `--local`) first;
+a backend `--help`/import failure → `python3` missing or broken, or
+`backends/` not where the script expects (run from the repo root);
+`backends/h3csvpn is group/other-writable` → `./deploy.sh --fix-perms`.
+`[MISSING]` lines inside the embedded `--doctor` output are **not** failures
+— they are optional per-feature tools (see §1 `✗ still missing…` above and
+[INSTALL.md §6](INSTALL.md#6-verify-your-install)).
 
 ### `dpkg: error … qt6-tools-dev` / a KF6 package "has no installation candidate"
 Only optional packages; `deploy.sh` installs them one at a time and prints
@@ -449,7 +470,11 @@ numbers (GUI: the SPA fields on the SSL VPN/SDP profile). See §10.
 | Text | Fix |
 |---|---|
 | `invalid gateway: empty host in ':443'` | Type the host before the colon. |
-| `invalid gateway: invalid literal for int() … 'abc'` | Port must be numeric. |
+| `invalid gateway: invalid port in 'gw:abc'` | Port must be numeric. |
+| `invalid gateway '…': empty or contains whitespace` | No spaces/control characters in the gateway string (they are rejected, not stripped). E.g. retype it — a copied trailing space or a stray newline in a script variable is the usual cause. |
+| `invalid gateway: port out of range (1-65535) in 'gw:99999'` | TCP ports are 1–65535. |
+| `invalid gateway: invalid bracketed IPv6 gateway '[::1'` | Complete the bracket: `[2001:db8::1]` or `[2001:db8::1]:8443`. |
+| `svpn-connect.sh: no password available (stdin closed?) …` (exit 1) | The prompt hit EOF (piped/closed stdin, e.g. in cron/CI). Set `$H3C_SVPN_PASSWORD`, or run from a terminal so the password can be prompted. |
 | `--ifname must be at most 15 bytes` | Linux interface names are ≤ 15 chars; keep `inode%d`. |
 | `the following arguments are required: -u/--user` | `svpn-connect.sh <gw> <user>`; the GUI fills this from the profile. |
 | `argument --language: invalid choice` | `cn` or `en`. |
@@ -490,6 +515,7 @@ Minimal containers often lack it.
 | `full-tunnel mode needs the original default gateway and the server IP …` | The gateway asked for redirect-all but the host has no default route (offline?) or the gateway hostname didn't resolve. Fix connectivity, or tick *Split tunnel* (`--split-tunnel`). |
 | `VirtualNIC requires an IPv4 address` | Gateway pushed an IPv6-only config — unsupported; ask for an IPv4 pool. |
 | `frame payload exceeds 65535 bytes` | MTU misconfiguration on the TUN; report with `-vv`. |
+| `tunnel frame buffer exceeds cap 1048576 bytes …` | The gateway sent a stalled/garbage frame stream that never completes a frame; the reassembly cap (security finding C2) trips instead of growing memory without bound. Usually a wrong/non-H3C endpoint or a broken proxy. Re-run with `-vv`; if it persists against a known-good gateway, report it. |
 
 ### `[x] connection lost: tunnel socket closed` (exit 5)
 The gateway dropped the session: idle/absolute timeout, admin kick,
@@ -682,6 +708,7 @@ Needed: `strongswan` (`ipsec` command), `xl2tpd`, `ppp`, `pkexec`,
 | `EAD: no response from posture server after 3 attempts.` | UDP 9019 blocked / wrong server; you may not need EAD at all — untick *EAD required*. |
 | `EAD: posture rejected by server (SEC_CHECK_FAIL).` | The server's policy failed the (synthetic, always-compliant) posture; the protocol is implemented from RE and untested live — see SECURITY-FINDINGS P1 and PROTOCOLS.md. Report the server's reply with a capture. |
 | `EAD: bad packet head id` / `short packet` | Something else answered on 9019; wrong server. |
+| `EAD: checksum mismatch — dropping packet` / `bad packet length` (log only) | A packet arrived on 9019 whose keyed-MD5 seal or header length doesn't validate — spoofed/garbage traffic or a non-EAD service. It is dropped (never acted on); if the *real* posture server's replies are being dropped, capture it and report against `docs/PROTOCOLS.md` (EAD section). |
 
 ### SDP / Zero-Trust (SPA knock + SSL VPN)
 | Symptom | Fix |

@@ -194,6 +194,7 @@ void CredentialStore::migrateLegacyGpgStore() {
     const bool haveWallet = impl && impl->tryOpenWallet();
 #else
     const bool haveWallet = false;
+    Q_UNUSED(haveWallet);
     Q_UNUSED(impl);
 #endif
     int migrated = 0;

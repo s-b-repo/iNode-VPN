@@ -48,11 +48,28 @@ Useful flags:
 ./deploy.sh --uninstall         # remove everything (user data in ~/.config kept)
 ./deploy.sh --doctor            # just print the environment report
 ./deploy.sh --fix-perms         # re-tighten backends/ + scripts/ (portable mode)
+./deploy.sh --self-test         # smoke-test a built tree (binary, backend, shell, perms)
+./deploy.sh --version           # print the version (from CMakeLists.txt)
+./deploy.sh --yes --local       # non-interactive: no package-manager prompts (CI/automation)
 PREFIX=/opt/inode ./deploy.sh   # custom prefix (policy is still mirrored
                                 # to /usr/share so polkit finds it)
 JOBS=2 ./deploy.sh              # limit parallel compile jobs (low-RAM boxes)
 NO_DEPS=1 ./deploy.sh           # never touch the package manager
+INODE_YES=1 ./deploy.sh         # same as --yes
 ```
+
+Flags may be combined in any order (`--yes --local`, `--update --yes`, …).
+For automation/CI, a one-liner against a clean checkout is:
+
+```bash
+./deploy.sh --yes --local && ./deploy.sh --self-test
+```
+
+`--self-test` needs no display and no root: it checks the binary answers
+`--version`/`--doctor`, the Python backend imports and shows `--help`, every
+shell script parses, and `backends/h3csvpn` is not group/other-writable.
+It exits non-zero with a `✗` line per failure — see
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md) if it fails.
 
 > **Password prompt:** the install step needs root, so `deploy.sh` calls
 > `sudo` (or `doas`) once for `cmake --install`, and once more for the
@@ -105,33 +122,49 @@ Run it:
 
 ```bash
 # 1. Dependencies (Debian/Kali/Ubuntu example — per-distro table below)
-sudo apt install build-essential cmake pkg-config qt6-base-dev python3 \
-                 libxcb-cursor0 tesseract-ocr polkitd pkexec
+sudo apt install build-essential cmake pkg-config qt6-base-dev python3 iproute2 \
+                 ninja-build libxcb-cursor0 tesseract-ocr polkitd pkexec
 
 # 2. Configure + build
+#    (prefer Ninja when installed: faster, and tolerates space-containing
+#     checkout paths that Make cannot; parentheses in the path break both —
+#     see the troubleshooting note below)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
                 -DINODE_HELPER_DIR="/usr/libexec/iNodeClient-Qt"
+#    …with Ninja instead, add `-G Ninja` to the configure line above.
 cmake --build build -j$(nproc)     # use -j2 if RAM is tight
 
 # 3a. System install (root; matches the polkit policy paths)
 sudo cmake --install build
 
 # 3b. …or portable
-cp build/iNodeClient-Qt bin/ && ./iNode-VPN.sh
+mkdir -p bin && cp build/iNodeClient-Qt bin/ && ./iNode-VPN.sh
 ```
 
 `-DINODE_HELPER_DIR` must match the exec paths inside
 `src/resources/org.inode.ClientQt.policy` (default `/usr/libexec/iNodeClient-Qt`)
 — otherwise pkexec refuses to run the helpers.
 
+Developer builds can opt into warnings-as-errors with
+`-DINODE_WERROR=ON` (adds `-Wall -Wextra -Werror`; this is what CI uses).
+After any manual build, `./deploy.sh --self-test` smoke-tests the result
+headlessly. And do not build from a path containing `(`, `)` or `#` — see
+[Troubleshooting](#troubleshooting).
+
 ### Per-distro dependencies
 
 | Distro | Core (GUI build) | Extras (optional) |
 |---|---|---|
-| **Debian / Kali / Ubuntu** | `build-essential cmake pkg-config qt6-base-dev python3 libxcb-cursor0 tesseract-ocr polkitd pkexec` (Ubuntu ≤ 22.04: `policykit-1` instead of `polkitd pkexec`) | KDE: `libkf6wallet-dev libkf6config-dev libkf6i18n-dev libkf6coreaddons-dev`; translations: `qt6-tools-dev` |
-| **Fedora** | `gcc-c++ make cmake qt6-qtbase-devel python3 xcb-util-cursor tesseract polkit` | KDE: `kf6-kwallet-devel kf6-kconfig-devel kf6-ki18n-devel kf6-kcoreaddons-devel`; translations: `qt6-linguist` |
-| **Arch** | `base-devel cmake qt6-base python xcb-util-cursor tesseract polkit` | KDE: `kwallet kconfig ki18n kcoreaddons`; translations: `qt6-tools` |
-| **openSUSE** | `gcc-c++ make cmake qt6-base-devel python3 libxcb-cursor0 tesseract-ocr polkit` | KDE: `kf6-kwallet-devel …`; translations: `qt6-linguist-devel` |
+| **Debian / Kali / Ubuntu** | `build-essential cmake pkg-config qt6-base-dev python3 iproute2 libxcb-cursor0 tesseract-ocr polkitd pkexec` (Ubuntu ≤ 22.04: `policykit-1` instead of `polkitd pkexec`) | Ninja: `ninja-build`; KDE: `libkf6wallet-dev libkf6config-dev libkf6i18n-dev libkf6coreaddons-dev`; translations: `qt6-tools-dev` |
+| **Fedora** | `gcc-c++ make cmake qt6-qtbase-devel python3 iproute xcb-util-cursor tesseract polkit` | Ninja: `ninja-build`; KDE: `kf6-kwallet-devel kf6-kconfig-devel kf6-ki18n-devel kf6-kcoreaddons-devel`; translations: `qt6-linguist` |
+| **Arch** | `base-devel cmake qt6-base python iproute2 xcb-util-cursor tesseract polkit` | Ninja: `ninja`; KDE: `kwallet kconfig ki18n kcoreaddons`; translations: `qt6-tools` |
+| **openSUSE** | `gcc-c++ make cmake qt6-base-devel python3 iproute2 libxcb-cursor0 tesseract-ocr polkit` | Ninja: `ninja`; KDE: `kf6-kwallet-devel …`; translations: `qt6-linguist-devel` |
+
+`iproute2` (the `ip` command) is a **runtime** requirement of the SSL VPN
+backend's tunnel setup, not just a build nicety — `deploy.sh` installs it
+with the core set. `ninja` is optional but recommended: `deploy.sh` prefers
+it for fresh builds, and it tolerates space-containing checkout paths that
+Make cannot.
 
 `deploy.sh` installs the first column unconditionally and the second column
 package-by-package, skipping anything your release doesn't ship.
@@ -140,14 +173,15 @@ The Python SSL VPN backend needs **no packages at all** (stdlib only, Python
 3.9+). Optional hardening extras:
 
 ```bash
-pip install backends/h3csvpn/[secure,rsa]     # defusedxml (hardened XML), cryptography (RSA mode)
+pip install 'backends/h3csvpn[secure,rsa]'     # defusedxml (hardened XML), cryptography (RSA mode)
 ```
 
 ### Runtime dependencies (per feature)
 
 | Feature | Needs | Missing it means |
 |---|---|---|
-| SSL VPN | `python3`, `pkexec` (or sudo) | tunnel can't be created |
+| SSL VPN | `python3`, `pkexec` (or sudo), `iproute2` (`ip`) | tunnel can't be created |
+| SSL VPN (auth-only CLI) | `python3` only | — |
 | SSL VPN CAPTCHA auto-solve | `tesseract-ocr` | solve manually (`--show-captcha` + `--vldcode`) |
 | 802.1X wired | `minieap` or `mentohust` | protocol unavailable |
 | WLAN 802.1X | NetworkManager (`nmcli`) | protocol unavailable |
@@ -256,6 +290,16 @@ The full catalogue — every message from `deploy.sh`, the helpers, the GUI and
 the SSL VPN backend, with the fix — is **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)**.
 The install-time problems you are most likely to meet:
 
+### Build dies with `/bin/sh: Syntax error: "(" unexpected`
+
+Your checkout path contains parentheses (or `#`) — e.g. a browser-downloaded
+`iNode-VPN-main (1)` folder. CMake's generated RCC/build rules escape spaces
+but not parentheses, so this fails under both Make and Ninja (verified).
+`deploy.sh` detects it up front and prints the fix: move the folder to a
+plain path such as `~/src/iNode-VPN`, or symlink it there, delete any stale
+`build/`, and re-run. Space-only paths work if Ninja is installed
+(`sudo apt install ninja-build`); `deploy.sh` prefers Ninja for fresh builds.
+
 ### Build fails: "The source directory … does not match the source used to generate cache"
 
 A `build/` directory was copied along with the sources (zip snapshot, moved
@@ -327,10 +371,13 @@ root-owned with 644/755 regardless of the source tree's permissions.
 
 ### "No stored password for profile."
 
-The GUI doesn't prompt for the password at connect time — it reads it from the
-credential backend. Edit the profile, enter the password, tick **store
-password**, save. (With no keyring daemon, the first save asks you to set a
-master password — see [Credential storage](#5-credential-storage).)
+Only on builds before 0.3.0. Current builds prompt for the password **at
+connect time** whenever nothing is stored (with a *Remember* option), so
+this message should not appear — if it does, update with
+`./deploy.sh --update`. To pre-store it: edit the profile, enter the
+password, keep **store password** ticked (the default for new profiles),
+save. (With no keyring daemon, the first save asks you to set a master
+password — see [Credential storage](#5-credential-storage).)
 
 ### Login fails server-side
 

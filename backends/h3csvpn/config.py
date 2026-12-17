@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 
 
 def config_path() -> str:
@@ -30,7 +30,11 @@ class Settings:
                 data = json.load(f)
         except (OSError, ValueError):
             return cls()
-        known = {f for f in cls().__dict__}
+        if not isinstance(data, dict):
+            # A truncated/hand-edited file can hold any JSON value (list,
+            # string, number...); fall back to defaults instead of crashing.
+            return cls()
+        known = {f.name for f in fields(cls)}
         s = cls(**{k: v for k, v in data.items() if k in known})
         s._coerce()
         return s

@@ -42,7 +42,15 @@ cd iNode-VPN
 ./deploy.sh --update      # pull the latest sources, rebuild, reinstall
 ./deploy.sh --uninstall   # remove the system install (keeps ~/.config)
 ./deploy.sh --doctor      # environment report only
+./deploy.sh --self-test   # smoke-test a built tree (binary, backend, shell, perms)
+./deploy.sh --version     # print the version (from CMakeLists.txt)
+./deploy.sh --yes --local # non-interactive install (CI/automation; no pm prompts)
 ```
+
+> **Checkout path caveat:** don't build from a path containing `(` / `)`
+> (e.g. a downloaded `iNode-VPN-main (1)` folder) — CMake's generated rules
+> can't handle it. `deploy.sh` detects this and tells you the fix; move or
+> symlink the folder to a plain path such as `~/src/iNode-VPN`.
 
 Works headless too (SSH, containers): `--doctor`/`--version` never need a
 display. Full guide with per-distro packages, manual build steps, and
@@ -138,6 +146,9 @@ The legacy **system GnuPG** backend was removed in v0.3; an existing
 | [docs/SECURITY-FINDINGS.md](docs/SECURITY-FINDINGS.md) | Security audit (vendor protocol flaws + client fixes) |
 | [docs/CAPTCHA.md](docs/CAPTCHA.md) | CAPTCHA analysis + OCR methodology |
 | [docs/INTEROP.md](docs/INTEROP.md) | Validating against a live gateway |
+| [docs/REVIEW.md](docs/REVIEW.md) | Security & fidelity review history (incl. the 2026-12-17 addendum) |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Dev setup, checks (pytest/ruff/shellcheck/self-test), conventions |
+| [SECURITY.md](SECURITY.md) | How to report vulnerabilities privately |
 
 ## How the SSL VPN works
 
@@ -159,10 +170,20 @@ cmake --build build -j$(nproc)     # -j2 if RAM is tight
 Sanity checks (all work without a display):
 
 ```bash
+./deploy.sh --self-test                              # all of the below in one go
 ./bin/iNodeClient-Qt --doctor                        # environment report
-./bin/iNodeClient-Qt --version                       # prints 0.3.0
+./bin/iNodeClient-Qt --version                       # prints 0.4.0
 PYTHONPATH=backends python3 -m h3csvpn --help        # backend module loads
 ./svpn-connect.sh --auth-only <gw>:<port> <user> <domain>   # auth-only test
+```
+
+Developer checks (also run in CI — see [CONTRIBUTING.md](CONTRIBUTING.md)):
+
+```bash
+python3 -m pytest tests -q                           # backend unit/regression tests
+ruff check --config backends/h3csvpn/pyproject.toml backends/h3csvpn tests
+shellcheck deploy.sh iNode-VPN.sh svpn-connect.sh scripts/*
+cmake -S . -B build -DINODE_WERROR=ON && cmake --build build   # strict C++ warnings
 ```
 
 ## License

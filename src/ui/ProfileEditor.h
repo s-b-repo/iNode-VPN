@@ -73,6 +73,7 @@ private:
     QCheckBox*      m_sslvpnSplit = nullptr;
     QLineEdit*      m_sslvpnPin = nullptr;
     QCheckBox*      m_sslvpnEad = nullptr;
+    QCheckBox*      m_sslvpnKickOld = nullptr;
     QLineEdit*      m_spaKey = nullptr;
     QLineEdit*      m_spaAid = nullptr;
     QLineEdit*      m_spaPorts = nullptr;

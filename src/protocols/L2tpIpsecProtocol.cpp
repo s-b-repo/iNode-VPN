@@ -157,6 +157,7 @@ void L2tpIpsecProtocol::connectWith(const Profile& profile) {
     }
 
     m_profileId = profile.id;
+    m_disconnecting = false;
     m_connName  = QStringLiteral("inode-%1").arg(profile.id.toString(QUuid::WithoutBraces).left(8));
 
     setState(ConnectionState::Connecting);
@@ -175,6 +176,7 @@ void L2tpIpsecProtocol::connectWith(const Profile& profile) {
 
     setState(ConnectionState::Authenticating);
     runHelperAsync(args, secrets, [this](bool ok) {
+        if (m_disconnecting) return;  // user tore down mid-bring-up; stay silent
         if (!ok) {
             emit errorOccurred(tr("L2TP/IPSec bring-up failed — see the ipsec/xl2tpd "
                                   "output above. Typical causes: wrong PSK or password, "
@@ -209,6 +211,7 @@ void L2tpIpsecProtocol::pollStats() {
 
 void L2tpIpsecProtocol::disconnect() {
     if (m_connName.isEmpty()) return;
+    m_disconnecting = true;
     setState(ConnectionState::Disconnecting);
     m_statsTimer->stop();
     runHelperAsync({QStringLiteral("down"), QStringLiteral("--name"), m_connName},

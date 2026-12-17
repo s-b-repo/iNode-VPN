@@ -46,7 +46,14 @@ MAX_DIM = 4096
 # --------------------------------------------------------------------------
 def decode_bmp(data: bytes) -> Tuple[int, int, List[List[Pixel]]]:
     """Decode an uncompressed BMP into ``(width, height, rows)`` where
-    ``rows[y][x] == (r, g, b)`` and row 0 is the TOP of the image."""
+    ``rows[y][x] == (r, g, b)`` and row 0 is the TOP of the image.
+
+    Raises ``ValueError`` (never ``struct.error``/``IndexError``) for any
+    malformed or truncated input, so callers can treat gateway-supplied
+    bytes as untrusted without a broad ``except``.
+    """
+    if len(data) < 54:  # enough for every fixed-offset field read below
+        raise ValueError("truncated BMP header")
     if data[:2] != b"BM":
         raise ValueError("not a BMP image")
     pix_off = struct.unpack_from("<I", data, 10)[0]
@@ -62,19 +69,25 @@ def decode_bmp(data: bytes) -> Tuple[int, int, List[List[Pixel]]]:
         raise ValueError(f"BMP too large: {width}x{h} "
                          f"({width * h} px > cap {MAX_PIXELS})")
     bpp = struct.unpack_from("<H", data, 28)[0]
+    if bpp not in (8, 24, 32):
+        raise ValueError(f"unsupported BMP depth {bpp}")
     compression = struct.unpack_from("<I", data, 30)[0]
     if compression not in (0,):
         raise ValueError(f"unsupported BMP compression {compression}")
 
     palette: List[Pixel] = []
-    if bpp <= 8:
+    if bpp == 8:
         ncol = struct.unpack_from("<I", data, 46)[0] or (1 << bpp)
         poff = 14 + dib
+        if poff + ncol * 4 > len(data):
+            raise ValueError("truncated BMP palette")
         for i in range(ncol):
             b, g, r = data[poff + i * 4], data[poff + i * 4 + 1], data[poff + i * 4 + 2]
             palette.append((r, g, b))
 
     row_size = ((bpp * width + 31) // 32) * 4
+    if pix_off + row_size * h > len(data):
+        raise ValueError("truncated BMP pixel data")
     rows: List[List[Pixel]] = []
     for ry in range(h):
         src = ry if top_down else (h - 1 - ry)
@@ -90,8 +103,11 @@ def decode_bmp(data: bytes) -> Tuple[int, int, List[List[Pixel]]]:
                 row.append((data[o + 2], data[o + 1], data[o]))
         elif bpp == 8:
             for x in range(width):
-                row.append(palette[data[base + x]])
-        else:
+                idx = data[base + x]
+                if idx >= len(palette):
+                    raise ValueError(f"BMP palette index {idx} out of range")
+                row.append(palette[idx])
+        else:  # pragma: no cover - bpp validated above
             raise ValueError(f"unsupported BMP depth {bpp}")
         rows.append(row)
     return width, h, rows
@@ -286,7 +302,7 @@ def _tesseract(path: str, psm: int) -> str:
         out = subprocess.run(
             ["tesseract", path, "stdout", "--psm", str(psm),
              "-c", "tessedit_char_whitelist=" + WHITELIST],
-            capture_output=True, text=True, timeout=20)
+            check=False, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return ""
     return out.stdout.strip().replace(" ", "").replace("\n", "")
@@ -303,7 +319,7 @@ def solve(bmp_bytes: bytes, *, expect_len: int = 4) -> Optional[str]:
         return None
     try:
         _w, _h, rows = decode_bmp(bmp_bytes)
-    except Exception:
+    except ValueError:
         return None
     paths: List[str] = []
     try:

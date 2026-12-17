@@ -97,6 +97,9 @@ def hotp(key: bytes, counter: int, digits: int = 6,
     With ``add_checksum`` a Luhn check digit is appended (RFC 4226), giving a
     ``digits+1`` long string — this is how the SPA knock fills its 6-byte
     password field with ``digits=5`` (PROTOCOL.md §5.6: digits=5, addChecksum=1)."""
+    if not 1 <= digits < len(_DIGITS_POWER):
+        raise ValueError(
+            f"HOTP digits must be 1..{len(_DIGITS_POWER) - 1}, got {digits!r}")
     msg = struct.pack(">Q", counter & 0xFFFFFFFFFFFFFFFF)
     mac = hmac.new(key, msg, hashlib.sha1).digest()
     off = mac[19] & 0x0F
@@ -131,7 +134,7 @@ def rsa_encrypt_password_b64(pubkey_pem_or_der: bytes, password: str) -> str:
         from cryptography.hazmat.primitives.asymmetric import padding
         from cryptography.hazmat.primitives.serialization import (
             load_der_public_key, load_pem_public_key)
-    except Exception as exc:  # pragma: no cover
+    except ImportError as exc:  # pragma: no cover
         raise RuntimeError(
             "RSA password mode requires the 'cryptography' package "
             "(pip install cryptography)") from exc
@@ -139,7 +142,11 @@ def rsa_encrypt_password_b64(pubkey_pem_or_der: bytes, password: str) -> str:
     data = pubkey_pem_or_der
     try:
         pub = load_pem_public_key(data)
-    except Exception:
-        pub = load_der_public_key(data)
+    except (ValueError, TypeError):
+        try:
+            pub = load_der_public_key(data)
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError(
+                "could not parse RSA public key as PEM or DER") from exc
     ct = pub.encrypt(password.encode("utf-8"), padding.PKCS1v15())
     return base64.b64encode(ct).decode("ascii")

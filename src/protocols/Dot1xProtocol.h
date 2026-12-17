@@ -35,6 +35,7 @@ private:
 
     QProcess* m_proc = nullptr;
     QTimer*   m_statsTimer = nullptr;
+    bool      m_disconnecting = false;  // user-initiated teardown in progress
     QString   m_password;     // held only during the auth window
     QString   m_iface;
     Profile   m_profile;      // kept so the IP mode can be applied post-auth

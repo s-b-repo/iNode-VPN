@@ -34,6 +34,8 @@ private:
     void runDot1x(const Profile& profile);
 
     Dot1xProtocol* m_inner = nullptr;
+    QProcess*      m_assoc = nullptr;   // in-flight nmcli association, if any
+    bool           m_cancelled = false; // user disconnected during association
     QString        m_ssid;
     QString        m_iface;
 };

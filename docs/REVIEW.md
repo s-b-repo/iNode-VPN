@@ -39,3 +39,33 @@ fixed and is covered by a regression test where practical.
 * Remaining "validate against a live gateway" items are tracked in
   `docs/INTEROP.md` (the `<private>` blob bytes, param-block on-wire framing,
   exact `macAddress`/`language` formatting).
+
+## Addendum — 2026-12-17 (docs/code-quality pass)
+
+Re-audit found three places where this document / `CHANGELOG.md` claimed a
+fix that was not actually in the code; all three are now really fixed and
+covered by regression tests in `tests/` (the repo previously shipped **no**
+tests, despite `pyproject.toml` pointing CI at a nonexistent `tests/`):
+
+| Sev | Area | Issue | Fix |
+|---|---|---|---|
+| HIGH | `tunnel.py` | C2 frame-reassembly cap (`MAX_FRAME_BUFFER`) was documented as Fixed but missing from the code | Implemented: `FrameDecoder.feed()` raises past the 1 MiB cap; test in `tests/test_tunnel.py` |
+| MED | `vnic.py` | Bare-prefix `SUBNETMASK: 24` was documented as handled, but `_mask_to_prefix("24")` counted bits (→ /2) | Bare 0–32 integer returned as-is; dotted masks validated via `ipaddress`; also bare IPv6 routes now `/128` not `/32` |
+| MED | `config.py` | Malformed (non-object) JSON config crashed `Settings.load()` with `AttributeError` | Non-dict JSON falls back to defaults; fields via `dataclasses.fields` |
+
+Also fixed in the same pass: `Content-Length` leading zeros wrongly rejected
+and conflicting duplicates now rejected (`httpclient.py`); gateway-string
+parsing rejects whitespace/control chars and out-of-range ports and supports
+bracketed IPv6 (`cli.py`); truncated BMPs raise `ValueError` instead of
+`struct.error`/`IndexError` (`captcha.py`); HOTP digit-count validated and
+unparseable RSA keys raise a clean `RuntimeError` (`crypto.py`).
+
+**SPA wire format (resolved in favour of the later RE pass):** the two RE
+passes disagreed — `re/findings/spa.md` said declaredLen big-endian `01 10`
+and `portCount = (n//2)+1`, while the later function-level re-check recorded
+in `docs/PROTOCOLS.md`/`CHANGELOG.md` (2026-06-22) established native
+little-endian `10 01` and `portCount = len(ports)`. `spa.py` now implements
+the later pass (the earlier pass's general "fields are big-endian" claim
+missed that `declaredLen` is a plain struct assignment with no htons).
+Live-gateway validation is still the settlement test; see
+`backends/h3csvpn/spa.py` and `docs/INTEROP.md`.

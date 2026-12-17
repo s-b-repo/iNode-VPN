@@ -20,8 +20,13 @@ This is the "find a flaw and use it" deliverable; the same capability is wired
 into the client itself (see `h3csvpn/captcha.py`, enabled with --auto-captcha).
 """
 import getpass
+import os
 import sys
 from xml.etree import ElementTree as ET
+
+# Allow `python3 captcha_lab.py ...` from the repo root (docs/CAPTCHA.md):
+# the h3csvpn package lives in backends/, not on the default path.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "backends"))
 
 from h3csvpn import constants as C
 from h3csvpn import protocol as P

@@ -75,7 +75,7 @@ void ProfileEditor::buildUi() {
         m_kind->addItem(tr("L2TP / IPSec"),           int(ProtocolKind::L2tpIpsec));
         m_kind->addItem(tr("SSL VPN"),                int(ProtocolKind::SslVpn));
         m_kind->addItem(tr("SDP (SSL VPN + SPA knock)"), int(ProtocolKind::Sdp));
-        m_kind->addItem(tr("EAD (stub)"),             int(ProtocolKind::Ead));
+        m_kind->addItem(tr("EAD posture (experimental)"), int(ProtocolKind::Ead));
 
         m_username    = new QLineEdit(w);
         m_domain      = new QLineEdit(w);
@@ -238,6 +238,10 @@ void ProfileEditor::buildUi() {
             m_sslvpnEad = new QCheckBox(
                 tr("Send EAD host-check acknowledgement after login"), pg);
 
+            m_sslvpnKickOld = new QCheckBox(
+                tr("Kick an already-logged-in session for this user after login "
+                   "(concurrent-session limit)"), pg);
+
             // Zero-Trust / SDP single-packet-authorization knock.
             m_spaKey = new QLineEdit(pg);
             m_spaKey->setEchoMode(QLineEdit::Password);
@@ -251,6 +255,7 @@ void ProfileEditor::buildUi() {
             f->addRow(QString(), m_sslvpnSplit);
             f->addRow(tr("Cert pin (SHA-256):"), pinRow);
             f->addRow(QString(), m_sslvpnEad);
+            f->addRow(QString(), m_sslvpnKickOld);
             auto* sdpHint = new QLabel(tr("Zero-Trust / SDP knock (optional):"), pg);
             sdpHint->setStyleSheet(QStringLiteral("color: gray;"));
             f->addRow(sdpHint);
@@ -504,6 +509,7 @@ void ProfileEditor::loadFromProfile() {
     m_sslvpnSplit->setChecked(m_profile.sslvpnSplitTunnel);
     m_sslvpnPin->setText(m_profile.sslvpnPinSha256);
     m_sslvpnEad->setChecked(m_profile.sslvpnEadHostcheck);
+    m_sslvpnKickOld->setChecked(m_profile.sslvpnKickOld);
     m_spaKey->setText(m_profile.sslvpnSpaKey);
     m_spaAid->setText(m_profile.sslvpnSpaAid);
     m_spaPorts->setText(m_profile.sslvpnSpaPorts);
@@ -578,6 +584,7 @@ void ProfileEditor::saveToProfile() {
             m_profile.sslvpnSplitTunnel = m_sslvpnSplit->isChecked();
             m_profile.sslvpnPinSha256 = m_sslvpnPin->text().trimmed();
             m_profile.sslvpnEadHostcheck = m_sslvpnEad->isChecked();
+            m_profile.sslvpnKickOld = m_sslvpnKickOld->isChecked();
             m_profile.sslvpnSpaKey = m_spaKey->text().trimmed();
             m_profile.sslvpnSpaAid = m_spaAid->text().trimmed();
             m_profile.sslvpnSpaPorts = m_spaPorts->text().trimmed();

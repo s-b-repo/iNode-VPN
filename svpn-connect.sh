@@ -43,10 +43,20 @@ USAGE
 case "${1:-}" in -h|--help) usage;; esac
 AUTH_ONLY=0
 [ "${1:-}" = "--auth-only" ] && { AUTH_ONLY=1; shift; }
+case "${1:-}" in -h|--help) usage;; esac
 
 GW="${1:-}"; USER_NAME="${2:-}"
 [ -n "$GW" ] && [ -n "$USER_NAME" ] || usage
 shift 2
+
+[ -d "$BACKEND/h3csvpn" ] || {
+    echo "svpn-connect.sh: Python backend not found at $BACKEND/h3csvpn — run ./deploy.sh --local first." >&2
+    exit 1
+}
+[ "$AUTH_ONLY" -eq 1 ] || [ -x "$HELPER" ] || {
+    echo "svpn-connect.sh: privileged helper not found at $HELPER — run ./deploy.sh --local first." >&2
+    exit 1
+}
 
 DOMAIN=""
 if [ $# -gt 0 ] && [ "${1:-}" != "--" ]; then DOMAIN="$1"; shift; fi
@@ -54,7 +64,16 @@ if [ $# -gt 0 ] && [ "${1:-}" != "--" ]; then DOMAIN="$1"; shift; fi
 EXTRA=( "$@" )
 
 PW="${H3C_SVPN_PASSWORD:-}"
-if [ -z "$PW" ]; then read -rsp "Password: " PW; echo; fi
+if [ -z "$PW" ]; then
+    # `read` fails on EOF (piped/closed stdin): a partial line is still
+    # usable, but no input at all must be a clear error, not a silent exit
+    # under `set -e` or a login attempt with an empty password.
+    read -rsp "Password: " PW || [ -n "$PW" ] || {
+        echo "svpn-connect.sh: no password available (stdin closed?) — set \$H3C_SVPN_PASSWORD or run from a terminal." >&2
+        exit 1
+    }
+    echo
+fi
 
 PYARGS=( "$GW" -u "$USER_NAME" --auto-captcha -v )
 [ -n "$DOMAIN" ] && PYARGS+=( -d "$DOMAIN" )
@@ -83,7 +102,11 @@ stop() {
     [ ${#LAUNCH[@]} -gt 0 ] || return 0
     "${LAUNCH[@]}" "$HELPER" stop --name "$NAME" 2>/dev/null || true
 }
-trap stop EXIT INT TERM
+# EXIT runs the teardown; INT/TERM exit with the conventional codes so
+# callers (and the GUI) can tell interruption from a backend failure.
+trap stop EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 printf '%s\n' "$PW" | "${LAUNCH[@]}" "$HELPER" connect \
     --name "$NAME" --backend "$BACKEND" --with-password -- "${PYARGS[@]}"
