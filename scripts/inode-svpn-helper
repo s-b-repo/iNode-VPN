@@ -135,7 +135,9 @@ case "$cmd" in
                     kill -0 "$PYPID" 2>/dev/null || break
                     sleep 0.1
                 done
-                kill -0 "$PYPID" 2>/dev/null && kill -KILL "$PYPID" 2>/dev/null || true
+                if kill -0 "$PYPID" 2>/dev/null; then
+                    kill -KILL "$PYPID" 2>/dev/null || true
+                fi
             else
                 echo "warning: stale pidfile (pid ${PYPID} is not the h3csvpn backend); not signalling" >&2
             fi

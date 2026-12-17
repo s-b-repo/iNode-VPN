@@ -46,7 +46,7 @@ AUTH_ONLY=0
 case "${1:-}" in -h|--help) usage;; esac
 
 GW="${1:-}"; USER_NAME="${2:-}"
-[ -n "$GW" ] && [ -n "$USER_NAME" ] || usage
+if [ -z "$GW" ] || [ -z "$USER_NAME" ]; then usage; fi
 shift 2
 
 [ -d "$BACKEND/h3csvpn" ] || {

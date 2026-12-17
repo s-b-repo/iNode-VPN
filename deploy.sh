@@ -79,7 +79,7 @@ fix_perms() {
         say "  fix with: sudo chown -R $(id -un) '$HERE' && ./deploy.sh --fix-perms" "$C_YELLOW"
     fi
     chmod +x "$HERE"/scripts/inode-* "$HERE"/*.sh 2>/dev/null || true
-    [ -f "$BIN" ] && chmod +x "$BIN" 2>/dev/null || true
+    if [ -f "$BIN" ]; then chmod +x "$BIN" 2>/dev/null || true; fi
     # Prove it: the root helper runs exactly this test before importing.
     if [ -n "$(find "$HERE/backends/h3csvpn" -perm /022 -print -quit 2>/dev/null)" ]; then
         say "⚠ backends/h3csvpn is still group/other-writable — SSL VPN connects from this" "$C_YELLOW"
@@ -159,7 +159,9 @@ doctor() {
     local exe="$BIN"
     [ -x "$exe" ] || exe="$PREFIX/bin/iNodeClient-Qt"
     [ -x "$exe" ] || exe="$(command -v iNodeClient-Qt 2>/dev/null || true)"
-    [ -n "$exe" ] && [ -x "$exe" ] || die "no built binary found — run ./deploy.sh (or --local) first"
+    if [ -z "$exe" ] || [ ! -x "$exe" ]; then
+        die "no built binary found — run ./deploy.sh (or --local) first"
+    fi
     run_cli "$exe" --doctor
     exit $?
 }
@@ -174,8 +176,9 @@ self_test() {
     [ -x "$exe" ] || exe="$HERE/build/iNodeClient-Qt"
     [ -x "$exe" ] || exe="$PREFIX/bin/iNodeClient-Qt"
     [ -x "$exe" ] || exe="$(command -v iNodeClient-Qt 2>/dev/null || true)"
-    [ -n "$exe" ] && [ -x "$exe" ] || \
+    if [ -z "$exe" ] || [ ! -x "$exe" ]; then
         die "no built binary found — run ./deploy.sh --build-only (or --local) first"
+    fi
     command -v python3 >/dev/null 2>&1 || die "python3 not found on PATH"
     local fail=0
     say "→ binary --version:" "$C_YELLOW"
